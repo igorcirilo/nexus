@@ -70,7 +70,7 @@ const SEARCH_TXS = [
 ]
 
 // Projetado: emprestei 530 à Mãe a 01/07 (previsto 10/07) e já recebi 200 →
-// faltam 330, atrasado 5 dias. Movimentos só em getProjectionTransactions
+// faltam 330, atrasado 5 dias. Movimentos só em projection_ledger
 // para não mexer nos números do balanço dos outros testes.
 const PROJECTIONS = [
   { id: 'p1', user_id: 'u1', direction: 'receber', person: 'Mãe', reason: 'emprestimo', description: null, amount: 530, date: '2026-07-01', due_date: '2026-07-10', created_at: '' },
@@ -80,12 +80,13 @@ const PROJ_TXS = [
   { id: 'pt2', date: '2026-07-12', type: 'entrada', amount: 200, description: 'Mãe · recebido', projection_id: 'p1' },
 ]
 
+const { rpc, toast } = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  toast: { success: vi.fn(), error: vi.fn() },
+}))
+
 vi.mock('@/lib/supabase', () => ({
-  getProjections: vi.fn(async () => PROJECTIONS),
-  getProjectionTransactions: vi.fn(async () => PROJ_TXS),
-  saveProjection: vi.fn(async (p: Record<string, unknown>) => ({ data: { id: 'pNew', ...p }, error: null })),
-  updateProjection: vi.fn(async () => ({ data: null, error: null })),
-  deleteProjection: vi.fn(async () => ({ error: null })),
+  supabase: { rpc },
   deleteAllProjections: vi.fn(async () => ({ error: null })),
   requireUser: vi.fn(async () => ({ id: 'u1' })),
   getProfile: vi.fn(async () => profile),
@@ -119,7 +120,7 @@ vi.mock('@/lib/supabase', () => ({
 
 vi.mock('@/components/Nav', () => ({ default: () => null }))
 vi.mock('@/components/Toast', () => ({
-  useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+  useToast: () => toast,
 }))
 
 async function renderPage() {
@@ -134,6 +135,10 @@ describe('FinancasPage', () => {
     // Limpa o histórico de chamadas (mantém implementações): há testes que
     // afirmam que certos escritores NÃO foram chamados (reserva derivada).
     vi.clearAllMocks()
+    rpc.mockReset().mockImplementation(async (name, args) => ({
+      data: name === 'projection_ledger' ? { projections: PROJECTIONS, movements: PROJ_TXS } : args.p_id,
+      error: null,
+    }))
     vi.useFakeTimers({ toFake: ['Date'], now: TODAY })
     localStorage.clear()
     // Marca o fecho de junho como já visto, para não abrir sozinho nos testes
@@ -592,44 +597,155 @@ describe('FinancasPage', () => {
     expect(localStorage.getItem('nexus_monthclose_seen_u1')).toBe('2026-06')
   })
 
-  it('Projetado: mostra o que tenho a receber, o previsto no hero e regista um abatimento', async () => {
-    const { saveTransaction } = await import('@/lib/supabase')
+  async function fillLoan() {
+    await renderPage()
+    fireEvent.click(screen.getByText('Tenho a receber'))
+    fireEvent.click(screen.getByText(/\+ Novo valor a receber/))
+    fireEvent.change(screen.getByPlaceholderText('Ex: Mãe, Ana, João…'), { target: { value: 'Ana' } })
+    fireEvent.change(screen.getByPlaceholderText('0.00'), { target: { value: '40' } })
+  }
+
+  it('Projetado: mostra o previsto, regista um abatimento e confirma o saldo recarregado', async () => {
     await renderPage()
     expect(screen.getByText('Tenho a receber')).toBeDefined()
     expect(screen.getByText(/Previsto este mês:/)).toBeDefined()
     expect(screen.getByText('atrasado 5 dias', { exact: false })).toBeDefined()
     fireEvent.click(screen.getByText('Mãe'))
     expect(screen.getByText('Falta receber')).toBeDefined()
+    rpc.mockImplementationOnce(async (_, args) => ({ data:args.p_id, error:null }))
+      .mockResolvedValueOnce({ data: { projections: PROJECTIONS,
+        movements: [...PROJ_TXS, { ...PROJ_TXS[1], id:'pt3', amount:330 }] } })
     fireEvent.click(screen.getByText(/Registar recebimento · quitar/))
-    await waitFor(() => expect(saveTransaction).toHaveBeenCalled())
-    const call = (saveTransaction as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]
-    expect(call).toMatchObject({ type: 'entrada', category: 'Projetado', amount: 330, projection_id: 'p1' })
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Mãe: quitado! 🎉'))
+    expect(rpc).toHaveBeenCalledWith('settle_projection', expect.objectContaining({
+      p_projection_id:'p1', p_amount:330, p_expected_balance:330, p_user_id:'u1',
+    }))
   })
 
-  it('Projetado: um empréstimo novo tira da conta por defeito', async () => {
-    const { saveProjection, saveTransaction } = await import('@/lib/supabase')
-    await renderPage()
-    fireEvent.click(screen.getByText('Tenho a receber'))
-    fireEvent.click(screen.getByText(/\+ Novo valor a receber/))
-    fireEvent.change(screen.getByPlaceholderText('Ex: Mãe, Ana, João…'), { target: { value: 'Ana' } })
-    fireEvent.change(screen.getByPlaceholderText('0.00'), { target: { value: '40' } })
+  it('Projetado: envia o empréstimo e a abertura juntos num único pedido', async () => {
+    const { saveTransaction } = await import('@/lib/supabase')
+    await fillLoan()
     expect(screen.getByRole('switch', { name: 'Tirar da conta agora' }).getAttribute('aria-checked')).toBe('true')
     fireEvent.click(screen.getByText('Guardar'))
-    await waitFor(() => expect(saveTransaction).toHaveBeenCalled())
-    expect((saveProjection as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ direction: 'receber', person: 'Ana', amount: 40, reason: 'emprestimo' })
-    expect((saveTransaction as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]).toMatchObject({ type: 'saida', category: 'Projetado', amount: 40, projection_id: 'pNew' })
+    await waitFor(() => expect(toast.success).toHaveBeenCalledOnce())
+    expect(rpc).toHaveBeenCalledWith('save_projection', expect.objectContaining({
+      p_direction:'receber', p_person:'Ana', p_amount:40, p_reason:'emprestimo',
+      p_open_account:true, p_edit:false, p_id:expect.any(String),
+    }))
+    expect(saveTransaction).not.toHaveBeenCalled()
   })
 
   it('Projetado: numa conta dividida não mexe na conta por defeito', async () => {
-    const { saveProjection, saveTransaction } = await import('@/lib/supabase')
-    await renderPage()
-    fireEvent.click(screen.getByText('Tenho a receber'))
-    fireEvent.click(screen.getByText(/\+ Novo valor a receber/))
-    fireEvent.change(screen.getByPlaceholderText('Ex: Mãe, Ana, João…'), { target: { value: 'Rui' } })
+    await fillLoan()
     fireEvent.click(screen.getByText(/Conta dividida/))
-    fireEvent.change(screen.getByPlaceholderText('0.00'), { target: { value: '25' } })
     fireEvent.click(screen.getByText('Guardar'))
-    await waitFor(() => expect(saveProjection).toHaveBeenCalled())
-    expect(saveTransaction).not.toHaveBeenCalled()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledOnce())
+    expect(rpc).toHaveBeenCalledWith('save_projection', expect.objectContaining({
+      p_open_account:false, p_reason:'divisao',
+    }))
+  })
+
+  it('F4: erro de abertura conserva o formulário, sem mensagem de sucesso', async () => {
+    await fillLoan()
+    rpc.mockResolvedValueOnce({ error:{ code:'P0001' }, data:null })
+    fireEvent.click(screen.getByText('Guardar'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce())
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('Ana')).toBeDefined()
+    fireEvent.click(screen.getByText('Guardar'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledOnce())
+    expect(rpc.mock.calls[2][1].p_id).toEqual(rpc.mock.calls[1][1].p_id)
+  })
+
+  it('F4: perda de resposta e recarga mantêm o mesmo identificador de abertura', async () => {
+    await fillLoan()
+    rpc.mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(screen.getByText('Guardar'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce())
+    const id = rpc.mock.calls[1][1].p_id
+    cleanup()
+    await fillLoan()
+    fireEvent.click(screen.getByText('Guardar'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledOnce())
+    expect(rpc.mock.calls[3][1].p_id).toBe(id)
+    expect(localStorage.getItem('nexus_projection_request:u1:new')).toBeNull()
+  })
+
+  it('não mostra saldos fictícios quando o histórico falha e permite atualizar', async () => {
+    rpc.mockResolvedValueOnce({ data:null, error:{code:'503'} })
+    await renderPage()
+    expect(screen.queryByText(/Previsto este mês:/)).toBeNull()
+    expect(screen.queryByText('Tenho a receber')).toBeNull()
+    fireEvent.click(screen.getByText('Atualizar saldos'))
+    expect(await screen.findByText('Tenho a receber')).toBeDefined()
+  })
+
+  it('não repete a criação se falhar a leitura depois do commit', async () => {
+    await fillLoan()
+    rpc.mockImplementationOnce(async (_, args) => ({ data:args.p_id }))
+      .mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(screen.getByText('Guardar'))
+    fireEvent.click(await screen.findByText('Atualizar saldos'))
+    await screen.findByText('Tenho a receber')
+    expect(rpc.mock.calls.filter(([name]) => name === 'save_projection')).toHaveLength(1)
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Operação guardada'))
+  })
+
+  it('impede abatimento acima do saldo e reutiliza o pedido após timeout', async () => {
+    await renderPage()
+    fireEvent.click(screen.getByText('Mãe'))
+    fireEvent.change(screen.getByLabelText('Valor'), { target:{ value:'331' } })
+    expect((screen.getByText(/Registar recebimento · quitar/) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Valor'), { target:{ value:'30' } })
+    rpc.mockResolvedValueOnce({ data:null, error:{code:'503'} })
+    const button = screen.getByRole('button', {name:'Registar recebimento'})
+    fireEvent.click(button)
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce())
+    fireEvent.click(button)
+    await waitFor(() => expect(toast.success).toHaveBeenCalledOnce())
+    expect(rpc.mock.calls[2][1].p_id).toBe(rpc.mock.calls[1][1].p_id)
+  })
+
+  it('uma edição recusada nunca confirma a atualização', async () => {
+    await renderPage()
+    fireEvent.click(screen.getByText('Mãe'))
+    fireEvent.click(screen.getByText(/✏️ Editar/))
+    rpc.mockResolvedValueOnce({data:null,error:{code:'P0001'}})
+    fireEvent.click(screen.getByText('Guardar'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce())
+    expect(rpc).toHaveBeenCalledWith('save_projection',expect.objectContaining({p_edit:true,p_id:'p1'}))
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('uma falha de recarga do extrato também impede a confirmação normal', async () => {
+    await fillLoan()
+    const { getTransactions } = await import('@/lib/supabase')
+    vi.mocked(getTransactions).mockRejectedValueOnce(new Error('offline'))
+    fireEvent.click(screen.getByText('Guardar'))
+    await screen.findByText('Atualizar saldos')
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Operação guardada'))
+  })
+
+  it('um saldo desatualizado força atualização sem anunciar quitação', async () => {
+    await renderPage()
+    fireEvent.click(screen.getByText('Mãe'))
+    rpc.mockResolvedValueOnce({ error:{ code:'P0409' } })
+    fireEvent.click(screen.getByText(/Registar recebimento · quitar/))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('dados mudaram')))
+    expect(rpc.mock.calls.at(-1)?.[0]).toBe('projection_ledger')
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it('um único pedido apaga a projeção e os movimentos ligados', async () => {
+    const { deleteTransaction } = await import('@/lib/supabase')
+    await renderPage()
+    fireEvent.click(screen.getByText('Mãe'))
+    fireEvent.click(screen.getByText('Apagar'))
+    fireEvent.click(screen.getAllByText('Apagar').at(-1)!)
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Removido.'))
+    expect(rpc).toHaveBeenCalledWith('delete_projection', {p_user_id:'u1',p_id:'p1'})
+    expect(deleteTransaction).not.toHaveBeenCalled()
   })
 })

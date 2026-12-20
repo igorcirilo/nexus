@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { ONBOARDING_QUESTIONS, saveDraft, loadDraft, submitAssessment } from '@/lib/onboarding-engine'
+import { ONBOARDING_QUESTIONS, saveDraft, loadDraft, saveAssessment, submitAssessment } from '@/lib/onboarding-engine'
 import { QuestionRenderer } from '@/components/onboarding/QuestionRenderer'
 import { ProgressBar } from '@/components/onboarding/ProgressBar'
 import CommitmentContract from '@/components/onboarding/CommitmentContract'
@@ -47,12 +47,11 @@ export default function OnboardingV2Page() {
       }
 
       if (profile?.username) setUsername(profile.username as string)
+      setAnswers(loadDraft(user.id))
       setUserId(user.id)
     }
 
     loadUser()
-    const draft = loadDraft()
-    if (Object.keys(draft).length > 0) setAnswers(draft)
   }, [router])
 
   const currentQuestion = ONBOARDING_QUESTIONS[currentIndex]
@@ -68,7 +67,7 @@ export default function OnboardingV2Page() {
   const handleChange = (val: Answers[string]) => {
     const updated = { ...answers, [currentQuestion.id]: val }
     setAnswers(updated)
-    saveDraft(updated)
+    if (userId) saveDraft(userId, updated)
   }
 
   const handleNext = async () => {
@@ -91,8 +90,7 @@ export default function OnboardingV2Page() {
     try {
       const finalAnswers = answers as Answers
       const assessmentId = await submitAssessment(userId, finalAnswers)
-      sessionStorage.setItem('nexus_assessment_id', assessmentId)
-      sessionStorage.setItem('nexus_assessment_answers', JSON.stringify(finalAnswers))
+      saveAssessment(userId, assessmentId, finalAnswers)
       router.push('/analise-inicial')
     } catch (e) {
       setError('Erro ao salvar suas respostas. Tente novamente.')
@@ -105,6 +103,8 @@ export default function OnboardingV2Page() {
   const handleBack = () => {
     if (currentIndex > 0) setCurrentIndex(i => i - 1)
   }
+
+  if (!userId) return <p role="status">A carregar o teu perfil…</p>
 
   if (showContract) {
     return <CommitmentContract name={username} loading={loading} onAccept={doSubmit} />

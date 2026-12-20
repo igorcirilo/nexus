@@ -13,8 +13,8 @@ const FETCH_TIMEOUT_MS = 5_000
  * Le a sessao dos cookies. Em Server Components os cookies sao so-leitura,
  * por isso set/remove sao tolerantes a erro — o refresh real ocorre no middleware.
  */
-export function createServerSupabase() {
-  const cookieStore = cookies()
+export async function createServerSupabase() {
+  const cookieStore = await cookies()
   return createServerClient(supabaseUrl, supabaseAnon, {
     auth: {
       // Aqui o refresh seria sempre inutil (nao ha onde persistir o token novo)

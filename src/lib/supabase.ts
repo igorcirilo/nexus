@@ -37,6 +37,8 @@ export const supabase = createBrowserClient(supabaseUrl, supabaseAnon, {
   // ser gravada — o login parecia funcionar e nunca avançava. Com `{}` vazio
   // ele usa o caminho normal do browser (document.cookie).
   cookies: {},
+  // Os dois retornos de e-mail tratam os códigos uma única vez, explicitamente.
+  auth: { detectSessionInUrl: typeof window !== 'undefined' && !['/auth/recuperar', '/auth/confirmar'].includes(window.location.pathname) },
   global: { fetch: createResilientFetch(BROWSER_TIMEOUT_MS).fetch },
 })
 
@@ -425,7 +427,7 @@ export async function toggleDayItemCheck(
 }
 
 // ── Transacções financeiras ─────────────────────────────────
-export async function getTransactions(userId: string, months = 1) {
+export async function getTransactions(userId: string, months = 1, strict = false) {
   const since = new Date()
   since.setMonth(since.getMonth() - months + 1)
   since.setDate(1)
@@ -439,13 +441,14 @@ export async function getTransactions(userId: string, months = 1) {
     .order('date', { ascending: false })
 
   if (error) {
+    if (strict) throw error
     reportError('getTransactions error', error.message)
     return []
   }
   return data ?? []
 }
 
-export async function getTransactionsByMonth(userId: string, numMonths = 6) {
+export async function getTransactionsByMonth(userId: string, numMonths = 6, strict = false) {
   const since = new Date()
   since.setMonth(since.getMonth() - numMonths + 1)
   since.setDate(1)
@@ -459,6 +462,7 @@ export async function getTransactionsByMonth(userId: string, numMonths = 6) {
     .order('date', { ascending: true })
 
   if (error) {
+    if (strict) throw error
     reportError('getTransactionsByMonth error', error.message)
     return []
   }
@@ -510,7 +514,7 @@ export async function searchTransactions(userId: string, query: string) {
 // transacional da reserva de emergência; a reserva mostrada =
 // profiles.fin_savings_base + este líquido, e por isso nunca diverge dos
 // movimentos (migrations financas_reserva_v1 + financas_gasto_reserva_v1).
-export async function getSavingsNet(userId: string, savingsCat = 'Poupança') {
+export async function getSavingsNet(userId: string, savingsCat = 'Poupança', strict = false) {
   const { data, error } = await supabase
     .from('transactions')
     .select('type, amount, category, from_reserve')
@@ -518,6 +522,7 @@ export async function getSavingsNet(userId: string, savingsCat = 'Poupança') {
     .or(`category.in.("${savingsCat}","${EMERGENCY_CAT}"),from_reserve.eq.true`)
 
   if (error) {
+    if (strict) throw error
     reportError('getSavingsNet error', error.message)
     return 0
   }
@@ -662,74 +667,6 @@ export async function updateRecurringRule(id: string, payload: Record<string, un
 export async function deleteRecurringRule(id: string) {
   const { error } = await supabase.from('recurring_rules').delete().eq('id', id)
   if (error) reportError('deleteRecurringRule error', error.message)
-  return { error }
-}
-
-// ── Projetado (valores a receber / a pagar) ─────────────────
-// Requer a migração 20260928000000_financas_projetado_v1.sql. Sem ela, as
-// leituras devolvem [] em silêncio (a secção só fica vazia) e as escritas
-// devolvem erro por toast — o resto das finanças continua a funcionar.
-export async function getProjections(userId: string) {
-  const { data, error } = await supabase
-    .from('projections')
-    .select('*')
-    .eq('user_id', userId)
-    .order('date', { ascending: false })
-
-  if (error) {
-    console.error('[getProjections]', error.message)
-    return []
-  }
-  return data ?? []
-}
-
-// Movimentos ligados a projeções, de todo o histórico (o saldo em aberto de
-// um empréstimo antigo depende de abatimentos de qualquer mês).
-export async function getProjectionTransactions(userId: string) {
-  const { data, error } = await supabase
-    .from('transactions')
-    .select('id, date, type, amount, description, projection_id')
-    .eq('user_id', userId)
-    .not('projection_id', 'is', null)
-    .order('date', { ascending: false })
-
-  if (error) {
-    console.error('[getProjectionTransactions]', error.message)
-    return []
-  }
-  return data ?? []
-}
-
-export async function saveProjection(payload: Record<string, unknown>) {
-  const { data, error } = await supabase
-    .from('projections')
-    .insert(payload)
-    .select()
-    .single()
-  if (error) reportError('saveProjection error', error.message)
-  return { data, error }
-}
-
-export async function updateProjection(id: string, payload: Record<string, unknown>) {
-  const { data, error } = await supabase
-    .from('projections')
-    .update(payload)
-    .eq('id', id)
-    .select()
-    .single()
-  if (error) reportError('updateProjection error', error.message)
-  return { data, error }
-}
-
-/** Apaga a projeção E os movimentos ligados (abertura e abatimentos). */
-export async function deleteProjection(id: string) {
-  const { error: txErr } = await supabase.from('transactions').delete().eq('projection_id', id)
-  if (txErr) {
-    reportError('deleteProjection error', txErr.message)
-    return { error: txErr }
-  }
-  const { error } = await supabase.from('projections').delete().eq('id', id)
-  if (error) reportError('deleteProjection error', error.message)
   return { error }
 }
 

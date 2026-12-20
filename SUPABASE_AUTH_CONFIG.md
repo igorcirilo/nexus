@@ -6,27 +6,18 @@
 2. Clica em **Email**
 3. Garante:
    - ✅ "Enable Email provider" = ON
-   - ✅ "Confirm email" = OFF (para login imediato sem confirmar email)
-     OU ON se quiseres confirmação por email
+   - O Nexus aceita confirmação por e-mail e entrada imediata. Mantenha a política do projeto.
 
-## Passo 2 — Configurar URL de redirect
+## Passo 2 — Conferir URLs de retorno
 
-1. Vai a **Authentication → URL Configuration**
-2. Em **Site URL**:
-   ```
-   https://nexus301.vercel.app
-   ```
-3. Em **Redirect URLs** adiciona:
-   ```
-   https://nexus301.vercel.app/**
-   http://localhost:3000/**
-   ```
+Em Authentication → URL Configuration, para o Nexus em produção, confirme o domínio `https://nexus301.vercel.app`. Se o projeto for partilhado, preserve a Site URL e as entradas dos restantes serviços. Autorize os dois destinos do Nexus em Redirect URLs caso ainda não estejam cobertos.
 
-> ⚠️ O domínio antigo `nexus-lcd.vercel.app` foi removido do Vercel. Garante que
-> o Site URL e os Redirect URLs já **não** o referenciam, senão os emails de
-> confirmação de conta apontam para um domínio morto. O código (`src/app/auth/page.tsx`)
-> já envia `emailRedirectTo` com o domínio atual, mas esse URL tem de estar na
-> lista de **Redirect URLs** acima para o Supabase o aceitar.
+```
+https://nexus301.vercel.app/auth/confirmar
+https://nexus301.vercel.app/auth/recuperar
+```
+
+O modelo de e-mail deve utilizar `{{ .ConfirmationURL }}`. Abra o link no mesmo navegador que iniciou o pedido para concluir a troca PKCE. Use um projeto de teste para desenvolvimento local.
 
 ## Passo 3 — Desactivar magic link (opcional)
 

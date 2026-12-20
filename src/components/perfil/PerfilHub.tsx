@@ -5,6 +5,7 @@ import type { CSSProperties } from 'react'
 import type { Profile, UserBadge } from '@/types'
 import { getTheme, toggleTheme, darkCardInk } from '@/lib/theme'
 import { enablePush, disablePush, isPushEnabled, syncTimezone } from '@/lib/push'
+import LogoutButton from './LogoutButton'
 import { emitToast } from '@/lib/toast-events'
 
 const FONT = 'Inter, sans-serif'
@@ -31,7 +32,6 @@ interface Props {
   email: string
   onEdit: (section?: Section) => void
   onEditAll?: () => void
-  onLogout: () => void
   onPhotoSelect?: (file: File) => void
   photoUploading?: boolean
   journeyData?: { trainingCount30d: number; readingPages30d: number }
@@ -57,7 +57,7 @@ function hexAlpha(hex: string, alpha: number) {
   return `rgba(${r},${g},${b},${alpha})`
 }
 
-export default function PerfilHub({ profile, ritmo, badges, email, onEdit, onEditAll, onLogout, onPhotoSelect, photoUploading, journeyData, onOpenAchievements }: Props) {
+export default function PerfilHub({ profile, ritmo, badges, email, onEdit, onEditAll, onPhotoSelect, photoUploading, journeyData, onOpenAchievements }: Props) {
   const earnedKeys = new Set(badges.map(b => b.badge_key))
   const earnedBadges = ALL_BADGES.filter(b => earnedKeys.has(b.key))
   const lockedBadges = ALL_BADGES.filter(b => !earnedKeys.has(b.key))
@@ -563,18 +563,7 @@ export default function PerfilHub({ profile, ritmo, badges, email, onEdit, onEdi
         </div>
 
         {/* ── Logout ── */}
-        <button
-          onClick={onLogout}
-          style={{
-            marginTop: 20, width: '100%', padding: '14px',
-            border: '1px solid rgba(226,75,74,0.25)',
-            borderRadius: 14, background: 'transparent',
-            color: '#E24B4A', fontFamily: FONT, fontWeight: 700,
-            fontSize: 14, cursor: 'pointer',
-          }}
-        >
-          Terminar sessão
-        </button>
+        <div style={{ marginTop: 20 }}><LogoutButton /></div>
 
         <div style={{ fontSize: 11, color: 'var(--text3)', textAlign: 'center', marginTop: 8 }}>
           {email}

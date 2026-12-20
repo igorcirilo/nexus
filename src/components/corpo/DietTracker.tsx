@@ -1,5 +1,6 @@
 'use client'
 
+import { dietPlanKey } from '@/lib/body-storage'
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import FileImportModal from '@/components/FileImportModal'
@@ -9,7 +10,7 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import Icon, { type IconName } from '@/components/ui/Icon'
 import { useToast } from '@/components/Toast'
 import { getDietPlans, saveDietPlan } from '@/lib/supabase'
-import { getDietMeals, getDietMealsForRange, upsertDietMeal, deleteDietPlan, DIET_PLAN_STORAGE_KEY } from '@/lib/body'
+import { getDietMeals, getDietMealsForRange, upsertDietMeal, deleteDietPlan } from '@/lib/body'
 import { parseDietImport, normalizeDisplayText, type ParsedDietPlan } from '@/lib/body-plan'
 import type { DietPlan, DietMeal, DietMealKey, FileImportResult } from '@/types'
 import { format, subDays } from 'date-fns'
@@ -262,7 +263,7 @@ export default function DietTracker({ userId, today, initialPlans }: Props) {
   // Restaura a dieta selecionada (compartilhada com o Resumo via localStorage).
   useEffect(() => {
     try {
-      const stored = localStorage.getItem(DIET_PLAN_STORAGE_KEY)
+      const stored = localStorage.getItem(dietPlanKey(userId))
       if (stored && initialPlans.some((p) => p.id === stored)) setSelectedId(stored)
     } catch {
       /* ignore */
@@ -273,12 +274,12 @@ export default function DietTracker({ userId, today, initialPlans }: Props) {
   // Persiste a seleção para o Resumo mostrar o mesmo plano.
   useEffect(() => {
     try {
-      if (selectedId) localStorage.setItem(DIET_PLAN_STORAGE_KEY, selectedId)
-      else localStorage.removeItem(DIET_PLAN_STORAGE_KEY)
+      if (selectedId) localStorage.setItem(dietPlanKey(userId), selectedId)
+      else localStorage.removeItem(dietPlanKey(userId))
     } catch {
       /* ignore */
     }
-  }, [selectedId])
+  }, [selectedId, userId])
 
   useEffect(() => {
     async function loadMeals() {

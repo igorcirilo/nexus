@@ -1,5 +1,6 @@
 'use client'
 
+import { workoutKey, readDaySelection } from '@/lib/body-storage'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import FileImportModal from '@/components/FileImportModal'
 import PlanReviewModal from '@/components/PlanReviewModal'
@@ -68,10 +69,6 @@ function getParsed(plan: TrainingPlan | null): ParsedTrainingPlan | null {
   if (!plan) return null
   const raw = plan.raw_content as { parsedPlan?: ParsedTrainingPlan } | null
   return raw?.parsedPlan ?? null
-}
-
-function sessionKey(today: string): string {
-  return `nexus-corpo-${today}`
 }
 
 // O título do plano vem do nome do ficheiro importado (ex.: "plano_treino_abc").
@@ -212,24 +209,6 @@ export function estimateMinutes(exercises: TrainingExercisePlan[]): number | nul
   return Math.max(5, Math.round(totalSec / 60 / 5) * 5)
 }
 
-// A seleção do treino do dia vive em localStorage (não sessionStorage):
-// num PWA o app é fechado/reaberto no meio do treino e a escolha não pode
-// se perder. A chave é diária; entradas antigas são limpas no BodyHub.
-function readDaySelection(today: string): { planId: string; sectionIdx: number; sectionTitle: string } | null {
-  try {
-    const key = sessionKey(today)
-    let stored = localStorage.getItem(key)
-    if (!stored) {
-      // Migração: seleções feitas antes desta mudança viviam em sessionStorage.
-      stored = sessionStorage.getItem(key)
-      if (stored) localStorage.setItem(key, stored)
-    }
-    return stored ? JSON.parse(stored) : null
-  } catch {
-    return null
-  }
-}
-
 // ── Props ──────────────────────────────────────────────────────────────────────
 
 interface Props {
@@ -293,12 +272,12 @@ export default function WorkoutTracker({ userId, today, initialPlans }: Props) {
     extrasRef.current = extras
   }, [extras])
 
-  // ── On mount: restore from sessionStorage (sem abrir modal automaticamente) ──
+  // ── On mount: restore from localStorage (sem abrir modal automaticamente) ──
   // O seletor de treino só abre por ação explícita do utilizador (botão
   // "Escolher treino"/"Trocar"), para uma experiência mais fluida e menos invasiva.
 
   useEffect(() => {
-    const parsed = readDaySelection(today)
+    const parsed = readDaySelection(userId, today)
     if (parsed) {
       setPlanId(parsed.planId)
       setSectionIdx(parsed.sectionIdx)
@@ -402,7 +381,7 @@ export default function WorkoutTracker({ userId, today, initialPlans }: Props) {
     setExIdx(0)
     setShowSelector(false)
     try {
-      localStorage.setItem(sessionKey(today), JSON.stringify({ planId: pid, sectionIdx: si, sectionTitle: st }))
+      localStorage.setItem(workoutKey(userId, today), JSON.stringify({ planId: pid, sectionIdx: si, sectionTitle: st }))
     } catch {
       // ignore
     }
@@ -417,7 +396,7 @@ export default function WorkoutTracker({ userId, today, initialPlans }: Props) {
     setRestEndsAt(null)
     setShowSelector(false)
     try {
-      localStorage.removeItem(sessionKey(today))
+      localStorage.removeItem(workoutKey(userId, today))
     } catch {
       // ignore
     }
@@ -672,8 +651,7 @@ export default function WorkoutTracker({ userId, today, initialPlans }: Props) {
       setSectionTitle('')
       setSaves({})
       try {
-        localStorage.removeItem(sessionKey(today))
-        sessionStorage.removeItem(sessionKey(today))
+        localStorage.removeItem(workoutKey(userId, today))
       } catch {
         // ignore
       }

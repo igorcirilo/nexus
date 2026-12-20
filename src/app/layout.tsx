@@ -1,7 +1,7 @@
 // src/app/layout.tsx
 import type { Metadata, Viewport } from 'next'
 import Sidebar from '@/components/Sidebar'
-import dynamic from 'next/dynamic'
+import ClientExtras from '@/components/ClientExtras'
 import { ToastProvider } from '@/components/Toast'
 import './globals.css'
 
@@ -10,11 +10,6 @@ import './globals.css'
 // e páginas — incluindo o formulário de /auth) cair em client-side rendering
 // (BAILOUT_TO_CLIENT_SIDE_RENDERING), deixando o HTML do servidor vazio. Como só
 // toca em `window` dentro de useEffect, o import normal é seguro no servidor.
-
-// QuickAction + Pomodoro — cliente only, não aparece em /auth e /onboarding.
-// São folhas (não envolvem children), por isso ssr:false só afeta a própria UI.
-const GlobalUI    = dynamic(() => import('@/components/GlobalUI'), { ssr: false })
-const ServiceWorkerRegister = dynamic(() => import('@/components/ServiceWorkerRegister'), { ssr: false })
 
 export const metadata: Metadata = {
   title: 'NEXUS — Evolução Pessoal',
@@ -45,14 +40,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body>
         <ToastProvider>
-          <ServiceWorkerRegister />
           <div className="nexus-layout">
             <div className="nexus-sidebar">
               <Sidebar />
             </div>
             <div className="nexus-content">
               {children}
-              <GlobalUI />
+              <ClientExtras />
             </div>
           </div>
         </ToastProvider>

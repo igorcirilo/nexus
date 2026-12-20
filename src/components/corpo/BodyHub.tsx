@@ -1,5 +1,6 @@
 'use client'
 
+import { dietPlanKey, clearBodyStorage, readDaySelection, waterKey } from '@/lib/body-storage'
 import { useEffect, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { darkCardInk } from '@/lib/theme'
@@ -7,7 +8,7 @@ import { format, getISOWeek, subDays } from 'date-fns'
 import { pt } from 'date-fns/locale'
 import { parseLocalDate } from '@/lib/date'
 import { getProfile } from '@/lib/supabase'
-import { getTrainingEntries, getDietMeals, getWeightLogs, DIET_PLAN_STORAGE_KEY, type WeightLog } from '@/lib/body'
+import { getTrainingEntries, getDietMeals, getWeightLogs, type WeightLog } from '@/lib/body'
 import {
   summarizeDietDay,
   type ParsedTrainingPlan,
@@ -70,34 +71,7 @@ function parseExercisesDone(notes: string | null | undefined): Record<string, bo
   }
   return {}
 }
-function readSession(today: string): { planId: string; sectionIdx: number; sectionTitle: string } | null {
-  try {
-    // localStorage primeiro (persistência entre reaberturas do PWA); fallback
-    // ao sessionStorage para seleções feitas antes da migração.
-    const stored =
-      localStorage.getItem(`nexus-corpo-${today}`) ?? sessionStorage.getItem(`nexus-corpo-${today}`)
-    return stored ? JSON.parse(stored) : null
-  } catch {
-    return null
-  }
-}
 
-// Remove chaves diárias antigas (seleção de treino e água) para o
-// localStorage não acumular uma entrada por dia indefinidamente.
-function cleanupOldDailyKeys(today: string) {
-  try {
-    const pattern = /^nexus-corpo-(water-)?(\d{4}-\d{2}-\d{2})$/
-    const stale: string[] = []
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i)
-      const match = key?.match(pattern)
-      if (match && match[2] < today) stale.push(key as string)
-    }
-    stale.forEach((key) => localStorage.removeItem(key))
-  } catch {
-    /* ignore */
-  }
-}
 
 type WorkoutSummary = {
   hasSelection: boolean
@@ -120,12 +94,13 @@ export default function BodyHub({ userId, today, trainingPlans, dietPlans, onNav
   // precisam bater. (Lido em efeito: localStorage não existe no SSR.)
   useEffect(() => {
     try {
-      setSelectedDietPlanId(localStorage.getItem(DIET_PLAN_STORAGE_KEY))
+      clearBodyStorage(userId, today)
+      setSelectedDietPlanId(localStorage.getItem(dietPlanKey(userId)))
     } catch {
       /* ignore */
     }
-    cleanupOldDailyKeys(today)
-  }, [today])
+
+  }, [today, userId])
 
   const selectedDietPlan = dietPlans.find((p) => p.id === selectedDietPlanId) ?? dietPlans[0] ?? null
   const dietParsed = getDietParsed(selectedDietPlan)
@@ -147,7 +122,7 @@ export default function BodyHub({ userId, today, trainingPlans, dietPlans, onNav
   useEffect(() => {
     let active = true
     async function load() {
-      const session = readSession(today)
+      const session = readDaySelection(userId, today)
       const entries = (await getTrainingEntries(userId, today)) as Array<{
         training_plan_id: string
         notes: string | null
@@ -197,18 +172,18 @@ export default function BodyHub({ userId, today, trainingPlans, dietPlans, onNav
   // água (localStorage por dia)
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(`nexus-corpo-water-${today}`)
+      const raw = localStorage.getItem(waterKey(userId, today))
       setWaterFilled(raw ? Math.min(WATER_CUPS, Math.max(0, parseInt(raw, 10) || 0)) : 0)
     } catch {
       setWaterFilled(0)
     }
-  }, [today])
+  }, [today, userId])
 
   function setWater(n: number) {
     const next = Math.min(WATER_CUPS, Math.max(0, n))
     setWaterFilled(next)
     try {
-      localStorage.setItem(`nexus-corpo-water-${today}`, String(next))
+      localStorage.setItem(waterKey(userId, today), String(next))
     } catch {
       /* ignore */
     }

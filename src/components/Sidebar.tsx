@@ -17,6 +17,8 @@ const ITEMS = [
 
 export default function Sidebar() {
   const path = usePathname()
+  // O login ocupa todo o ecrã. Não deixar ligações invisíveis na ordem de Tab.
+  if (path === '/auth' || path.startsWith('/auth/')) return null
   return (
     <aside style={{
       width: 220, flexShrink: 0, background: 'var(--bg1)',

@@ -1,7 +1,8 @@
 # Notificações agendadas (pg_cron → Edge Function → Web Push)
 
-Documentação **fiel ao que está em produção** no NEXUS, pensada para ser
-replicada noutro projeto **Next.js + Supabase + Vercel**.
+Guia do NEXUS para Next.js, Supabase e Vercel. A revisão G05
+foi testada localmente. Os exemplos de configuração e de respostas anteriores
+são históricos. Confirmar a versão instalada no destino antes de intervir.
 
 > ⚠️ **Segurança:** no estado atual deste projeto o `CRON_SECRET` e a URL base
 > estão **hardcoded** dentro do comando do job (`cron.job.command`), em texto
@@ -28,8 +29,11 @@ pg_cron (* * * * *)
              └─ web-push → endpoints dos browsers
 ```
 
-Não há lógica de envio em SQL — o SQL só **agenda** e **chama** o HTTP. Toda a
-decisão (que utilizador, que hora local, que mensagem) está na Edge Function.
+A Edge Function escolhe a hora, a mensagem e os destinatários e faz os pedidos
+Web Push. Além do agendamento, o PostgreSQL reserva cada tentativa e grava o
+resultado. Aplicar a [migração G05](../supabase/migrations/20261220000500_push_delivery.sql)
+antes de atualizar a função. Os blocos SQL históricos abaixo são insuficientes
+para instalar a nova versão.
 
 ---
 
@@ -79,8 +83,8 @@ select net.http_post(
 - **O que faz:** valida o `x-cron-secret`; lê `reminders` (ativos),
   `agenda_events` (do dia, ainda não notificados) e `habits` (ativos); para cada
   utilizador calcula a **hora/data local** via `push_subscriptions.timezone`; e
-  envia Web Push do que “bate” no minuto atual. Marca `last_sent_at` /
-  `notified_at` / `last_notified_at` para não duplicar.
+  solicita uma reserva por subscrição e ocorrência antes de enviar Web Push.
+  Só marca a origem após aceitação pelo fornecedor.
 
 `pg_net` é **assíncrono**: o `http_post` devolve logo um `id` e enfileira o
 pedido; a resposta cai depois em `net._http_response` (ver secção 6).
@@ -160,9 +164,10 @@ select cron.unschedule('nexus-send-reminders');
 > **Não existe** nenhuma função wrapper `SECURITY DEFINER`. O `cron.schedule`
 > chama `net.http_post` **diretamente**.
 
-Colunas de anti-duplicação (`last_sent_at`, `notified_at`, `last_notified_at`)
-dispensam uma tabela de “já enviados” — a própria linha guarda o timestamp do
-último envio.
+Na G05, `push_deliveries` impede duas reservas da mesma subscrição, origem,
+data e minuto local. As colunas `last_sent_at`, `notified_at` e `last_notified_at`
+indicam aceitação em pelo menos um destino. As funções `claim_push_delivery`
+e `finish_push_delivery` exigem a função de serviço.
 
 ### `notifications_push_v1.sql` — schema + extensões + agendamento
 
@@ -287,9 +292,11 @@ id    status_code content_preview              timed_out error_msg
 1196  200         {"ok":true,"due":0,"sent":0} false     null
 ```
 
-O corpo `{"ok":true,"due":N,"sent":M}` vem da função (`due` = quantos “bateram”,
-`sent` = pushes enviados) — é a melhor sonda de saúde. O `net._http_response` é
-**limpo periodicamente** pelo pg_net (guarda só as respostas recentes).
+Na G05, `due` conta ocorrências e `sent` conta pedidos aceites pelo fornecedor.
+Os restantes contadores indicam reservas não obtidas (`skipped`), recusas
+(`rejected`), subscrições expiradas (`expired`), resultados incertos (`unknown`)
+e erros internos (`errors`). Verificar `ok` mesmo com HTTP 200. O pg_net guarda
+apenas as respostas recentes.
 
 Logs da função: Dashboard → Edge Functions → `send-reminders` → Logs.
 
@@ -299,8 +306,8 @@ Logs da função: Dashboard → Edge Functions → `send-reminders` → Logs.
 
 - Se um minuto falhar (função em erro/timeout), a notificação desse minuto
   **perde-se** — não há *catch-up*.
-- A anti-duplicação usa `>= minuteStart` (início do minuto atual): evita
-  reenvios no mesmo minuto, mas **não** recupera minutos perdidos.
+- Uma tentativa reservada bloqueia novas tentativas para a mesma ocorrência,
+  incluindo quando o fornecedor demora a responder ou a confirmação falha.
 
 ---
 
@@ -345,8 +352,9 @@ vault.decrypted_secrets`, e os valores ficam cifrados no Vault.
    `supabase secrets set`): `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`,
    `VAPID_SUBJECT`, `CRON_SECRET` (e opcionais `REMINDER_TZ`,
    `ALLDAY_NOTIFY_HHMM`).
-3. **Deploy da Edge Function** `send-reminders` com `--no-verify-jwt`
-   (é deploy, não migration).
+3. Aplicar a migração G05 após as anteriores. Confirmar o segredo do cron e
+   instalar `send-reminders` com o módulo `delivery.ts`. Validar que um pedido
+   sem o segredo é recusado antes de ativar o agendamento.
 4. **Correr o `cron.schedule`** com os valores reais de `<PROJECT_REF>` e
    `<CRON_SECRET>` (a migration só tem placeholders).
 5. **Frontend:** a chave **pública** VAPID tem de estar disponível no Next.js
@@ -382,7 +390,7 @@ Pontos-chave da implementação:
 ```ts
 function nowParts(tz: string): { hhmm: string; dow: number; date: string } {
   const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz, hour12: false,
+    timeZone: tz, hourCycle: 'h23',
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', weekday: 'short',
   })
@@ -396,12 +404,12 @@ function nowParts(tz: string): { hhmm: string; dow: number; date: string } {
 ```
 
 - **Lembretes:** correspondência por `days` (dia da semana) + `time` (`HH:MM`);
-  anti-dup com `reminders.last_sent_at >= minuteStart`.
+  nos avulsos conta a data escolhida. Os concluídos ficam excluídos.
 - **Eventos:** `agenda_events` do dia local; com hora → à hora marcada, dia
   inteiro → `ALLDAY_NOTIFY_HHMM` (`09:00`); anti-dup com `notified_at`.
 - **Hábitos:** hora extraída de `time_window` (`'07:00-09:00'` → `07:00`); só
   ativos, salta os já concluídos hoje (`habit_logs`); anti-dup com
   `last_notified_at`. Rótulos sem hora (`Manhã`, `Todo o dia`) não notificam.
 - **Limpeza de endpoints mortos:** num envio com `404`/`410`, a subscrição é
-  apagada de `push_subscriptions`.
-- **Resposta:** `{ ok: true, due, sent }` — visível em `net._http_response`.
+  apagada apenas se o endereço ainda coincidir.
+- **Resposta** disponível em `net._http_response`, com os contadores descritos acima.

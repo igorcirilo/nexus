@@ -5,9 +5,8 @@ import Nav from '@/components/Nav'
 import { supabase, requireUser, getProfile, updateFullProfile, getUserBadges, getTrainingCount30d, getReadingPages30d, getRitmo, getGoals90 } from '@/lib/supabase'
 import { emitToast } from '@/lib/toast-events'
 import { normalizeProfileForm } from '@/lib/profile-form'
-import { clearDraft } from '@/lib/onboarding-engine'
-import { resetUserData, exportUserData, downloadUserDataFile, deleteAccount } from '@/lib/account'
-import { useRouter } from 'next/navigation'
+import { clearLocalProgress, resetUserData, exportUserData, downloadUserDataFile, deleteAccount } from '@/lib/account'
+import LogoutButton from '@/components/perfil/LogoutButton'
 import Link from 'next/link'
 import type { Profile, UserBadge, Goal90 } from '@/types'
 import PerfilHub from '@/components/perfil/PerfilHub'
@@ -73,7 +72,6 @@ export default function PerfilPage() {
   const [photoUploading, setPhotoUploading] = useState(false)
   const [photoError, setPhotoError] = useState('')
   const [dangerBusy, setDangerBusy] = useState<null | 'reset' | 'export' | 'delete'>(null)
-  const router = useRouter()
 
   useEffect(() => {
     async function load() {
@@ -136,11 +134,6 @@ export default function PerfilPage() {
     setProfile((p) => (p ? { ...p, ...payload } as Profile : p))
     setSaved(true)
     setTimeout(() => setSaved(false), 2200)
-  }
-
-  async function logout() {
-    await supabase.auth.signOut()
-    router.push('/auth')
   }
 
   async function handlePhotoSelect(file: File) {
@@ -263,7 +256,6 @@ export default function PerfilPage() {
           email={email}
           onEdit={(sec) => setEditSection(sec ?? 'corpo')}
           onEditAll={() => setTab('editar')}
-          onLogout={logout}
           onPhotoSelect={handlePhotoSelect}
           photoUploading={photoUploading}
           journeyData={journeyData}
@@ -470,25 +462,7 @@ export default function PerfilPage() {
 
       <div style={{ padding: '24px 20px 0' }}>
         <div style={{ height: '0.5px', background: 'var(--border)', marginBottom: 20 }} />
-        <button
-          type="button"
-          onClick={logout}
-          style={{
-            width: '100%',
-            padding: '14px',
-            border: '0.5px solid rgba(226,75,74,.3)',
-            borderRadius: 14,
-            background: 'transparent',
-            color: '#E24B4A',
-            fontFamily: 'Inter, sans-serif',
-            fontWeight: 700,
-            fontSize: 14,
-            cursor: 'pointer',
-          }}
-        >
-          Terminar sessão
-        </button>
-        <p style={{ fontSize: 11, color: 'var(--text3)', textAlign: 'center', marginTop: 10 }}>Será redirecionado para o login.</p>
+        <LogoutButton />
       </div>
 
 
@@ -498,21 +472,21 @@ export default function PerfilPage() {
           Privacidade & dados
         </div>
         <p style={{ fontSize: 12, color: 'var(--text3)', lineHeight: 1.6, marginBottom: 14 }}>
-          Descarrega uma cópia de tudo o que guardamos sobre ti (perfil, hábitos, check-ins, peso, finanças, leitura…) em formato JSON.
+          Descarrega o teu perfil e os dados da aplicação em JSON, incluindo finanças e páginas dos livros. A foto aparece como ligação. A cópia exclui credenciais e dados locais.
         </p>
         <button
           type="button"
           disabled={dangerBusy !== null}
           onClick={async () => {
             const { data: { user } } = await supabase.auth.getUser()
-            if (!user) return
+            if (!user || user.id !== profile?.id) return emitToast('Confirma a tua sessão.', 'error')
             setDangerBusy('export')
             try {
               const data = await exportUserData(user.id)
               downloadUserDataFile(data)
-              emitToast('Dados exportados.', 'success')
+              emitToast('Cópia preparada. Verifica as descargas.', 'success')
             } catch {
-              emitToast('Falha ao exportar os dados.', 'error')
+              emitToast('Não foi possível gerar uma cópia completa. Tenta novamente.', 'error')
             } finally {
               setDangerBusy(null)
             }
@@ -538,7 +512,7 @@ export default function PerfilPage() {
           Zona de perigo
         </div>
         <p style={{ fontSize: 12, color: 'var(--text3)', lineHeight: 1.6, marginBottom: 14 }}>
-          <b style={{ color: 'var(--text2)' }}>Repor dados:</b> apaga permanentemente todo o teu progresso (hábitos, check-ins, peso, finanças, leitura…). A conta mantém-se activa.
+          <b style={{ color: 'var(--text2)' }}>Repor dados:</b> apaga o progresso, dados de saúde, finanças, livros e definições pessoais. Mantém a conta, o nome e a foto. Se a operação for interrompida, retoma neste dispositivo.
         </p>
         <button
           type="button"
@@ -547,18 +521,14 @@ export default function PerfilPage() {
             if (!window.confirm('Tens a certeza? Esta acção é irreversível.')) return
             if (!window.confirm('Confirmas que queres apagar todos os teus dados?')) return
             const { data: { user } } = await supabase.auth.getUser()
-            if (!user) return
+            if (!user || user.id !== profile?.id) return emitToast('Confirma a tua sessão.', 'error')
             setDangerBusy('reset')
-            // Apagamento COMPLETO (todas as tabelas com user_id) + perfil reposto
-            // para um estado de onboarding limpo. A lista vive em lib/account.ts.
-            const { ok, errors } = await resetUserData(user.id)
-            if (!ok) {
-              emitToast('Alguns dados não foram apagados. Tenta de novo.', 'error')
-              console.error('[perfil] resetUserData falhou:', errors)
-              setDangerBusy(null)
+            const result = await resetUserData(user.id)
+            setDangerBusy(null)
+            if (!result.ok) {
+              emitToast(result.error || 'Reposição por confirmar.', 'error')
               return
             }
-            clearDraft()
             window.location.href = '/onboarding-v2'
           }}
           style={{
@@ -583,15 +553,26 @@ export default function PerfilPage() {
             if (!window.confirm('Apagar a CONTA e TODOS os dados? Esta acção é permanente e irreversível.')) return
             if (!window.confirm('Última confirmação: queres mesmo apagar a tua conta?')) return
             setDangerBusy('delete')
-            const { ok, error } = await deleteAccount()
-            if (!ok) {
-              emitToast(error || 'Falha ao apagar a conta.', 'error')
+            try {
+              const { data: { user } } = await supabase.auth.getUser()
+              if (!user || user.id !== profile?.id) return emitToast('Confirma a tua sessão.', 'error')
+              const result = await deleteAccount()
+              if (!result.ok) {
+                emitToast(result.error || 'Eliminação por confirmar.', 'error')
+                return
+              }
+              try {
+                clearLocalProgress(user.id)
+                localStorage.removeItem('nexus_reset_' + user.id)
+              } finally {
+                await supabase.auth.signOut({ scope: 'local' })
+                window.location.href = '/auth'
+              }
+            } catch {
+              emitToast('Não foi possível confirmar a operação. Verifica a sessão.', 'error')
+            } finally {
               setDangerBusy(null)
-              return
             }
-            await supabase.auth.signOut()
-            clearDraft()
-            window.location.href = '/auth'
           }}
           style={{
             width: '100%', border: 'none', borderRadius: 12,

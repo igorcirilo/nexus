@@ -13,28 +13,13 @@
 import { useMemo, useState } from 'react'
 import { format } from 'date-fns'
 import { pt } from 'date-fns/locale'
-import {
-  saveProjection, updateProjection, deleteProjection,
-  saveTransaction, updateTransaction, deleteTransaction,
-} from '@/lib/supabase'
-import {
-  projectionOpeningType, projectionSettleType,
-  type ProjectionStatus, type ProjectionTotals,
-} from '@/lib/finance'
-import { PROJECTED_CAT } from '@/lib/categories'
+import { deleteTransaction } from '@/lib/supabase'
+import { writeProjection, type ProjectionAction, type ProjectionLedger } from '@/lib/projections'
+import { projectionOpeningType, projectionStatuses, type ProjectionStatus, type ProjectionTotals } from '@/lib/finance'
 import { Sheet, sheetLabel, sheetInp } from '@/components/financas/Sheet'
 import type { Projection, ProjectionReason } from '@/types'
 
 type Direction = Projection['direction']
-
-export interface ProjectionTx {
-  id: string
-  date: string
-  type: 'entrada' | 'saida'
-  amount: number
-  description: string | null
-  projection_id: string | null
-}
 
 export const REASONS: { key: ProjectionReason; emoji: string; label: string }[] = [
   { key: 'emprestimo', emoji: '🤝', label: 'Empréstimo' },
@@ -64,7 +49,10 @@ const DIR = {
 
 const todayISO = () => format(new Date(), 'yyyy-MM-dd')
 const shortDate = (d: string) => format(new Date(d + 'T12:00:00'), 'd MMM', { locale: pt })
-const parseAmount = (v: string) => parseFloat(v.replace(',', '.'))
+const parseAmount = (value: string) => {
+  const amount = Number(value.replace(',', '.'))
+  return amount <= 99999999.99 && Number(amount.toFixed(2)) === amount ? amount : NaN
+}
 
 /** Legenda do prazo: atrasado, hoje, ou data prevista. */
 function dueLabel(s: ProjectionStatus<Projection>, today: string): { text: string; late: boolean } | null {
@@ -111,15 +99,15 @@ interface FormState {
 }
 
 export default function Projetado({
-  userId, statuses, txs, totals, fmt, onChanged, notify,
+  userId, statuses, ledger, totals, fmt, onChanged, notify,
 }: {
   userId: string | null
   statuses: ProjectionStatus<Projection>[]
-  txs: ProjectionTx[]
+  ledger: ProjectionLedger | null
   totals: ProjectionTotals
   fmt: (v: number) => string
   /** Recarrega projeções e movimentos na página depois de uma escrita. */
-  onChanged: () => Promise<void>
+  onChanged: () => Promise<ProjectionLedger | null>
   notify: (msg: string, type?: 'success' | 'error') => void
 }) {
   const [showList, setShowList] = useState(false)
@@ -139,7 +127,7 @@ export default function Projetado({
     [statuses],
   )
   const detail = detailId ? statuses.find(s => s.projection.id === detailId) ?? null : null
-  const detailTxs = detail ? txs.filter(t => t.projection_id === detail.projection.id) : []
+  const detailTxs = detail && ledger ? ledger.movements.filter(t => t.projection_id === detail.projection.id) : []
 
   function openForm(direction: Direction, editing: Projection | null = null) {
     setForm(editing ? {
@@ -159,80 +147,114 @@ export default function Projetado({
     setConfirmDelete(false)
   }
 
+  async function refresh() {
+    try {
+      return await onChanged()
+    } catch {
+      return null
+    }
+  }
+
+  async function commit(action: ProjectionAction) {
+    if (!userId || busy) return
+    setBusy(true)
+    try {
+      const result = await writeProjection(userId, action)
+      if (result === 'storage') {
+        notify('Não foi possível guardar o identificador neste dispositivo. Nada foi enviado.', 'error')
+        return
+      }
+      if (result === 'unconfirmed') {
+        notify('Operação por confirmar. Verifica a ligação e tenta novamente neste dispositivo.', 'error')
+        return
+      }
+      const updated = await refresh()
+      if (result === 'conflict') {
+        notify('Os dados mudaram. Confere o histórico antes de continuar.', 'error')
+        setDetailId(null)
+        setForm(null)
+        return
+      }
+
+      if (action.kind === 'create' || action.kind === 'edit') {
+        setTab(action.fields.direction)
+        setForm(null)
+      }
+      if (action.kind === 'delete' || !updated) {
+        setDetailId(null)
+        setConfirmDelete(false)
+      }
+      if (!updated) {
+        notify('Operação guardada. Atualiza os saldos antes de continuar.', 'error')
+        return
+      }
+      if (action.kind === 'settle') {
+        const status = projectionStatuses(updated.projections, updated.movements, today)
+          .find(row => row.projection.id === action.projectionId)
+        if (!status) {
+          setDetailId(null)
+          notify('Abatimento registado. Confere o histórico atualizado.', 'error')
+          return
+        }
+        setSettleAmount(status.settled ? '' : String(status.outstanding))
+        notify(status.settled ? `${status.projection.person}: quitado! 🎉`
+          : `${fmt(action.amount)} ${DIR[status.projection.direction].settled}.`)
+      } else if (action.kind === 'delete') notify('Removido.')
+      else if (action.kind === 'edit') notify('Atualizado!')
+      else notify(action.fields.direction === 'receber' ? 'Valor a receber registado!' : 'Valor a pagar registado!')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function saveForm() {
-    if (!form || !userId || busy) return
+    if (!form) return
     const amount = parseAmount(form.amount)
     const person = form.person.trim()
     if (!person || !Number.isFinite(amount) || amount <= 0 || !form.date) return
-    setBusy(true)
     const fields = {
-      person, reason: form.reason, description: form.desc.trim() || null,
+      direction: form.direction, person, reason: form.reason, description: form.desc.trim() || null,
       amount, date: form.date, due_date: form.due || null,
     }
-    if (form.editing) {
-      const { error } = await updateProjection(form.editing.id, fields)
-      if (error) { setBusy(false); return }
-      // O movimento de abertura (se existir) acompanha o valor e a data.
-      const opening = txs.find(t => t.projection_id === form.editing!.id && t.type === projectionOpeningType(form.editing!.direction))
-      if (opening) await updateTransaction(opening.id, {
-        amount, date: form.date, description: person + (fields.description ? ` · ${fields.description}` : ''),
-      })
-    } else {
-      const { data, error } = await saveProjection({ user_id: userId, direction: form.direction, ...fields })
-      if (error || !data) { setBusy(false); return }
-      if (form.touchAccount) {
-        const { error: txErr } = await saveTransaction({
-          user_id: userId, type: projectionOpeningType(form.direction), category: PROJECTED_CAT,
-          description: person + (fields.description ? ` · ${fields.description}` : ''),
-          amount, date: form.date, projection_id: (data as Projection).id,
-        })
-        if (txErr) notify('Registado, mas não consegui lançar o movimento na conta.', 'error')
-      }
-    }
-    await onChanged()
-    setBusy(false)
-    setTab(form.direction)
-    setForm(null)
-    notify(form.editing ? 'Atualizado!' : form.direction === 'receber' ? 'Valor a receber registado!' : 'Valor a pagar registado!')
+    await commit(form.editing
+      ? { kind: 'edit', id: form.editing.id, fields }
+      : { kind: 'create', fields, openAccount: form.touchAccount })
   }
 
   async function settle() {
-    if (!detail || !userId || busy) return
+    if (!detail) return
     const amount = parseAmount(settleAmount)
-    if (!Number.isFinite(amount) || amount <= 0 || !settleDate) return
-    const p = detail.projection
-    setBusy(true)
-    const { error } = await saveTransaction({
-      user_id: userId, type: projectionSettleType(p.direction), category: PROJECTED_CAT,
-      description: `${p.person} · ${DIR[p.direction].settled}`,
-      amount, date: settleDate, projection_id: p.id,
+    if (!Number.isFinite(amount) || amount <= 0 || amount > detail.outstanding || !settleDate) return
+    await commit({
+      kind: 'settle', projectionId: detail.projection.id, amount,
+      date: settleDate, balance: detail.outstanding,
     })
-    if (error) { setBusy(false); return }
-    await onChanged()
-    setBusy(false)
-    const left = Math.max(0, detail.outstanding - amount)
-    setSettleAmount(left > 0 ? String(Math.round(left * 100) / 100) : '')
-    notify(left <= 0 ? `${p.person}: quitado! 🎉` : `${fmt(amount)} ${DIR[p.direction].settled}.`)
   }
 
   async function removeTx(id: string) {
     if (busy) return
     setBusy(true)
-    const { error } = await deleteTransaction(id)
-    if (!error) await onChanged()
-    setBusy(false)
+    try {
+      const { error } = await deleteTransaction(id)
+      if (!error) await refresh()
+    } finally {
+      setBusy(false)
+    }
   }
 
-  async function removeProjection() {
-    if (!detail || busy) return
-    setBusy(true)
-    const { error } = await deleteProjection(detail.projection.id)
-    if (!error) await onChanged()
-    setBusy(false)
-    if (error) return
-    setDetailId(null)
-    setConfirmDelete(false)
-    notify('Removido.')
+  if (!ledger) {
+    return (
+      <div role="status" style={{ marginTop: 16, padding: 14, borderRadius: 16, background: 'var(--surface-2)' }}>
+        <strong>Projetado</strong>
+        <p style={{ fontSize: 13, color: 'var(--text2)' }}>Saldos indisponíveis. Atualiza antes de registar um movimento.</p>
+        <button disabled={busy} style={chip(false)} onClick={async () => {
+          setBusy(true)
+          const updated = await refresh()
+          setBusy(false)
+          if (!updated) notify('Não foi possível atualizar o Projetado.', 'error')
+        }}>{busy ? 'A atualizar…' : 'Atualizar saldos'}</button>
+      </div>
+    )
   }
 
   // ── Linha de uma projeção (lista e cartão do painel) ──
@@ -379,8 +401,9 @@ export default function Projetado({
         const set = (patch: Partial<FormState>) => setForm(f => f ? { ...f, ...patch } : f)
         const d = DIR[form.direction]
         return (
-          <Sheet icon="🔮" title={form.editing ? 'Editar' : form.direction === 'receber' ? 'Valor a receber' : 'Valor a pagar'} onClose={() => setForm(null)}
+          <Sheet icon="🔮" title={form.editing ? 'Editar' : form.direction === 'receber' ? 'Valor a receber' : 'Valor a pagar'} onClose={() => !busy && setForm(null)}
             footer={<button onClick={saveForm} disabled={busy || !canSave} style={primaryBtn(canSave && !busy)}>{busy ? 'A guardar…' : 'Guardar'}</button>}>
+            <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
             {!form.editing && (
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                 {(['receber', 'pagar'] as const).map(dir => (
@@ -446,6 +469,7 @@ export default function Projetado({
                 <Switch on={form.touchAccount} />
               </button>
             )}
+            </fieldset>
           </Sheet>
         )
       })()}
@@ -457,9 +481,9 @@ export default function Projetado({
         const due = dueLabel(detail, today)
         const pct = p.amount > 0 ? Math.min(100, Math.round((detail.paid / p.amount) * 100)) : 0
         const amt = parseAmount(settleAmount)
-        const canSettle = Number.isFinite(amt) && amt > 0 && !!settleDate && !busy
+        const canSettle = Number.isFinite(amt) && amt > 0 && amt <= detail.outstanding && !!settleDate && !busy
         return (
-          <Sheet icon={reasonOf(p.reason).emoji} title={p.person} onClose={() => setDetailId(null)}>
+          <Sheet icon={reasonOf(p.reason).emoji} title={p.person} onClose={() => !busy && setDetailId(null)}>
             <div style={{ textAlign: 'center', margin: '12px 0 4px' }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text2)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                 {detail.settled ? 'Quitado' : p.direction === 'receber' ? 'Falta receber' : 'Falta pagar'}
@@ -484,6 +508,9 @@ export default function Projetado({
                   <input type="number" step="0.01" value={settleAmount} onChange={e => setSettleAmount(e.target.value)} aria-label="Valor" style={{ ...sheetInp, fontWeight: 700 }} />
                   <input type="date" value={settleDate} onChange={e => setSettleDate(e.target.value)} aria-label="Data" style={sheetInp} />
                 </div>
+                {amt > detail.outstanding && (
+                  <p role="alert" style={{ fontSize: 12, color: 'var(--red-ink)' }}>O valor excede o saldo em aberto.</p>
+                )}
                 <button onClick={settle} disabled={!canSettle} style={{ ...primaryBtn(canSettle), marginTop: 10, padding: 13, fontSize: 14 }}>
                   {busy ? 'A guardar…' : amt >= detail.outstanding ? `${d.settleVerb} · quitar` : d.settleVerb}
                 </button>
@@ -516,8 +543,8 @@ export default function Projetado({
             })}
 
             <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
-              <button onClick={() => openForm(p.direction, p)} style={{ flex: 1, padding: '12px 0', borderRadius: 13, border: '1px solid rgba(var(--ink-rgb),0.12)', background: 'var(--surface-2)', color: 'var(--text1)', fontFamily: 'Inter, sans-serif', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>✏️ Editar</button>
-              <button onClick={() => setConfirmDelete(true)} style={{ flex: 1, padding: '12px 0', borderRadius: 13, border: '1px solid rgba(226,75,74,0.25)', background: 'transparent', color: '#E24B4A', fontFamily: 'Inter, sans-serif', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Apagar</button>
+              <button disabled={busy} onClick={() => openForm(p.direction, p)} style={{ flex: 1, padding: '12px 0', borderRadius: 13, border: '1px solid rgba(var(--ink-rgb),0.12)', background: 'var(--surface-2)', color: 'var(--text1)', fontFamily: 'Inter, sans-serif', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>✏️ Editar</button>
+              <button disabled={busy} onClick={() => setConfirmDelete(true)} style={{ flex: 1, padding: '12px 0', borderRadius: 13, border: '1px solid rgba(226,75,74,0.25)', background: 'transparent', color: '#E24B4A', fontFamily: 'Inter, sans-serif', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Apagar</button>
             </div>
             {confirmDelete && (
               <div style={{ marginTop: 12, background: 'rgba(226,75,74,0.06)', border: '1px solid rgba(226,75,74,0.25)', borderRadius: 13, padding: '12px 14px' }}>
@@ -526,7 +553,7 @@ export default function Projetado({
                 </div>
                 <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                   <button onClick={() => setConfirmDelete(false)} style={{ flex: 1, padding: '10px 0', borderRadius: 11, border: '1px solid rgba(var(--ink-rgb),0.12)', background: 'var(--surface-2)', color: 'var(--text1)', fontFamily: 'Inter, sans-serif', fontWeight: 700, fontSize: 12.5, cursor: 'pointer' }}>Cancelar</button>
-                  <button onClick={removeProjection} disabled={busy} style={{ flex: 1, padding: '10px 0', borderRadius: 11, border: 'none', background: '#E24B4A', color: '#fff', fontFamily: 'Inter, sans-serif', fontWeight: 700, fontSize: 12.5, cursor: 'pointer' }}>{busy ? 'A apagar…' : 'Apagar'}</button>
+                  <button onClick={() => commit({ kind: 'delete', id: p.id })} disabled={busy} style={{ flex: 1, padding: '10px 0', borderRadius: 11, border: 'none', background: '#E24B4A', color: '#fff', fontFamily: 'Inter, sans-serif', fontWeight: 700, fontSize: 12.5, cursor: 'pointer' }}>{busy ? 'A apagar…' : 'Apagar'}</button>
                 </div>
               </div>
             )}

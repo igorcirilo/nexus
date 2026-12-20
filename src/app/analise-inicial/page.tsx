@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
+import { loadAssessment, clearAssessment } from '@/lib/onboarding-engine'
 import { calculateScores } from '@/lib/profile-assessment'
 import {
   generateHabitsFromAssessment,
@@ -40,14 +41,6 @@ export default function AnaliseInicialPage() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    const assessmentId = sessionStorage.getItem('nexus_assessment_id')
-    const answersRaw = sessionStorage.getItem('nexus_assessment_answers')
-
-    if (!assessmentId || !answersRaw) {
-      router.replace('/onboarding-v2')
-      return
-    }
-
     // getSession() lê a sessão local (cookies) sem round-trip de rede — evita o
     // falso "deslogado" que mandava para /auth a meio do onboarding.
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -56,7 +49,12 @@ export default function AnaliseInicialPage() {
         return
       }
       setUserId(session.user.id)
-      const parsed = JSON.parse(answersRaw) as Answers
+      const assessment = loadAssessment(session.user.id)
+      if (!assessment?.id || !assessment.answers) {
+        router.replace('/onboarding-v2')
+        return
+      }
+      const parsed = assessment.answers
       const sc = calculateScores(parsed)
       const suggested = suggestHabitLevel(parsed, sc)
       setAnswers(parsed)
@@ -69,15 +67,15 @@ export default function AnaliseInicialPage() {
   const handleGeneratePlan = async () => {
     if (!userId || !scores || !answers) return
 
-    const assessmentId = sessionStorage.getItem('nexus_assessment_id')!
+    const assessmentId = loadAssessment(userId)?.id
+    if (!assessmentId) return router.replace('/onboarding-v2')
 
     setGenerating(true)
     setError(null)
 
     try {
       await generateHabitsFromAssessment(userId, assessmentId, answers, selectedLevel)
-      sessionStorage.removeItem('nexus_assessment_id')
-      sessionStorage.removeItem('nexus_assessment_answers')
+      clearAssessment(userId)
       router.push('/hoje')
     } catch (e) {
       setError('Erro ao criar seus hábitos. Tente novamente.')

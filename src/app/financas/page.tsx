@@ -17,7 +17,7 @@ import {
   getRecurringRules, saveRecurringRule, updateRecurringRule, deleteRecurringRule,
   getReminders, saveReminder, deleteReminder,
   deleteAllTransactions, deleteAllRecurringRules, resetFinanceSettings,
-  getProjections, getProjectionTransactions, deleteAllProjections,
+  deleteAllProjections,
 } from '@/lib/supabase'
 import { useToast } from '@/components/Toast'
 import {
@@ -41,10 +41,11 @@ import {
   CUSTOM_KEY, catEmoji, PROJECTED_CAT,
 } from '@/lib/categories'
 import { Sheet, StepChips, sheetLabel, sheetInp } from '@/components/financas/Sheet'
-import Projetado, { type ProjectionTx } from '@/components/financas/Projetado'
+import { getProjectionLedger, clearProjectionRequests, type ProjectionLedger } from '@/lib/projections'
+import Projetado from '@/components/financas/Projetado'
 import { format, startOfMonth, endOfMonth, subMonths, subDays, addMonths, getDaysInMonth } from 'date-fns'
 import { pt } from 'date-fns/locale'
-import type { Profile, Transaction, RecurringRule, FinancialImportPreview, FinancialImportCandidate, CustomCategory, Projection } from '@/types'
+import type { Profile, Transaction, RecurringRule, FinancialImportPreview, FinancialImportCandidate, CustomCategory } from '@/types'
 
 // Paleta de emojis para categorias personalizadas (inline — a CSP bloqueia libs).
 const CAT_EMOJI_CHOICES = [
@@ -204,8 +205,8 @@ export default function FinancasPage() {
   const [logReminderIds, setLogReminderIds] = useState<string[]>([])
   const [reminderBusy, setReminderBusy] = useState(false)
   // Projetado: valores a receber/a pagar e os movimentos ligados (todo o histórico)
-  const [projections, setProjections] = useState<Projection[]>([])
-  const [projTxs,     setProjTxs]     = useState<ProjectionTx[]>([])
+  const [ledger, setLedger] = useState<ProjectionLedger | null>(null)
+  const refreshVersion = useRef(0)
 
   function showToast(m: string, type: 'success' | 'error' | 'info' = 'success') {
     if (type === 'error') toast.error(m)
@@ -216,15 +217,14 @@ export default function FinancasPage() {
     requireUser().then(async (user) => {
       if (!user) return
       setUserId(user.id)
-      const [prof, recent, hist, savNet, rules, reminders, projs, pTxs] = await Promise.all([
+      const [prof, recent, hist, savNet, rules, reminders, initialLedger] = await Promise.all([
         getProfile(user.id),
         getTransactions(user.id, 2),
         getTransactionsByMonth(user.id, 6),
         getSavingsNet(user.id),
         getRecurringRules(user.id),
         getReminders(user.id),
-        getProjections(user.id),
-        getProjectionTransactions(user.id),
+        getProjectionLedger(user.id),
       ])
       setProfile(prof)
       setTxs(recent as Transaction[])
@@ -237,8 +237,7 @@ export default function FinancasPage() {
       setFixedCats((prof?.fin_fixed_cats ?? []) as string[])
       setSavingsNet(savNet)
       setRecurring(rules as RecurringRule[])
-      setProjections(projs as Projection[])
-      setProjTxs(pTxs as ProjectionTx[])
+      setLedger(initialLedger)
       setLogReminderIds((reminders as { id:string; type:string }[]).filter(r => r.type===LOG_REMINDER_TYPE).map(r => r.id))
       // Recorrências saltadas neste mês vivem só no dispositivo (não é dado
       // crítico e evita mais uma tabela); chave `${ruleId}:${yyyy-MM}`.
@@ -261,7 +260,7 @@ export default function FinancasPage() {
       if (dbBudgets && Object.keys(dbBudgets).length > 0) {
         setBudgets(dbBudgets)
         try { localStorage.setItem(`nexus_budgets_${user.id}`, JSON.stringify(dbBudgets)) } catch {}
-      } else if (localBudgets && Object.keys(localBudgets).length > 0) {
+      } else if (prof && !prof.reset_id && localBudgets && Object.keys(localBudgets).length > 0) {
         setBudgets(localBudgets)
         updateBudgets(user.id, localBudgets)
       }
@@ -275,27 +274,35 @@ export default function FinancasPage() {
   // ficam consistentes (o `history` não traz `id`, por isso não dá para
   // filtrar local). A reserva NÃO é escrita aqui — deriva de savingsNet, por
   // isso adicionar/editar/apagar/importar refletem-se nela automaticamente.
-  async function reloadTx(uid: string, months = historyMonths) {
+  async function reloadTx(uid: string, months = historyMonths, strict = false) {
     // Os movimentos do Projetado também: editar/apagar um abatimento nos
     // Movimentos muda o que está em aberto.
-    const [r, h, s, p] = await Promise.all([
-      getTransactions(uid, 2),
-      getTransactionsByMonth(uid, months),
-      getSavingsNet(uid),
-      getProjectionTransactions(uid),
+    const version = ++refreshVersion.current
+    const [r, h, s, snapshot] = await Promise.all([
+      getTransactions(uid, 2, strict),
+      getTransactionsByMonth(uid, months, strict),
+      getSavingsNet(uid, undefined, strict),
+      getProjectionLedger(uid),
     ])
+    if (version !== refreshVersion.current) return null
     setTxs(r as Transaction[])
     setHistory(h as Transaction[])
     setSavingsNet(s)
-    setProjTxs(p as ProjectionTx[])
+    setLedger(snapshot)
     // Invalida as caches do sheet de movimentos para refletir a mutação.
     setMonthCache({})
     setSearchResults(null)
+    return snapshot
   }
   async function reloadProjections() {
-    if (!userId) return
-    const [projs] = await Promise.all([getProjections(userId), reloadTx(userId)])
-    setProjections(projs as Projection[])
+    if (!userId) return null
+    try {
+      return await reloadTx(userId, historyMonths, true)
+    } catch {
+      // Preservar os últimos movimentos em vez de trocar uma falha por zeros.
+      setLedger(null)
+      return null
+    }
   }
   async function reloadRecurring(uid: string) {
     setRecurring(await getRecurringRules(uid) as RecurringRule[])
@@ -568,8 +575,8 @@ export default function FinancasPage() {
   // ── Projetado: em aberto por pessoa + previsto até ao fim do mês em vista ──
   const todayStr = format(new Date(),'yyyy-MM-dd')
   const projStatuses = useMemo(
-    () => projectionStatuses(projections, projTxs, todayStr),
-    [projections, projTxs, todayStr],
+    () => ledger ? projectionStatuses(ledger.projections, ledger.movements, todayStr) : [],
+    [ledger, todayStr],
   )
   const projTotals = useMemo(() => projectionTotals(projStatuses, monthEnd), [projStatuses, monthEnd])
   const overdueProjections = useMemo(
@@ -734,7 +741,9 @@ export default function FinancasPage() {
     setMonthCloseSeen(null)
 
     setTxs([]); setHistory([]); setRecurring([]); setSavingsNet(0)
-    setProjections([]); setProjTxs([])
+    refreshVersion.current++
+    setLedger({ projections: [], movements: [] })
+    try { clearProjectionRequests(userId) } catch {}
     setMonthCache({}); setSearchResults(null)
     setHistoryMonths(6)
     setViewMonth(startOfMonth(new Date()))
@@ -1428,7 +1437,7 @@ export default function FinancasPage() {
         <Projetado
           userId={userId}
           statuses={projStatuses}
-          txs={projTxs}
+          ledger={ledger}
           totals={projTotals}
           fmt={fmt}
           onChanged={reloadProjections}

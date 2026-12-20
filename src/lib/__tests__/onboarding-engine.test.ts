@@ -12,24 +12,37 @@ const localStorageMock = (() => {
 
 Object.defineProperty(global, 'localStorage', { value: localStorageMock })
 
-import { saveDraft, loadDraft, clearDraft, ONBOARDING_QUESTIONS } from '@/lib/onboarding-engine'
+import { saveDraft, loadDraft, clearDraft, saveAssessment, loadAssessment, clearAssessment, ONBOARDING_QUESTIONS } from '@/lib/onboarding-engine'
 
 describe('onboarding draft', () => {
   beforeEach(() => localStorageMock.clear())
 
+  it('isola rascunhos e avaliações em sessões no mesmo navegador', () => {
+    localStorage.setItem('nexus_onboarding_v2_draft', '{"b1_corpo":5}')
+    saveDraft('a', { b1_corpo: 2 })
+    saveAssessment('a', 'original', { b1_corpo: 2 })
+    expect(loadDraft('b')).toEqual({})
+    expect(loadAssessment('b')).toBeNull()
+    saveDraft('b', { b1_corpo: 4 })
+    clearDraft('b')
+    clearAssessment('b')
+    expect(loadDraft('a')).toEqual({ b1_corpo: 2 })
+    expect(loadAssessment('a')?.id).toBe('original')
+  })
+
   it('saves and loads draft', () => {
-    saveDraft({ b1_corpo: 3, b2_objetivo: 'corpo' })
-    expect(loadDraft()).toEqual({ b1_corpo: 3, b2_objetivo: 'corpo' })
+    saveDraft('a', { b1_corpo: 3, b2_objetivo: 'corpo' })
+    expect(loadDraft('a')).toEqual({ b1_corpo: 3, b2_objetivo: 'corpo' })
   })
 
   it('returns empty object when no draft', () => {
-    expect(loadDraft()).toEqual({})
+    expect(loadDraft('a')).toEqual({})
   })
 
   it('clears draft', () => {
-    saveDraft({ b1_corpo: 3 })
-    clearDraft()
-    expect(loadDraft()).toEqual({})
+    saveDraft('a', { b1_corpo: 3 })
+    clearDraft('a')
+    expect(loadDraft('a')).toEqual({})
   })
 })
 

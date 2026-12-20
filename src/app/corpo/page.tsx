@@ -7,7 +7,7 @@ import CorpoClient from './CorpoClient'
 // Server Component: auth no servidor + busca de planos e perfil (leituras),
 // passados ao client island. A interatividade fica em CorpoClient e filhos.
 export default async function CorpoPage() {
-  const sb = createServerSupabase()
+  const sb = await createServerSupabase()
   const { data: { user } } = await sb.auth.getUser()
   if (!user) redirect('/auth')
 

@@ -3,33 +3,22 @@
 // Apaga a conta do utilizador autenticado por completo (direito ao apagamento —
 // LGPD art. 18 / GDPR art. 17):
 //   1. valida o JWT da sessão (Authorization: Bearer <access_token>);
-//   2. apaga todas as linhas de dados pessoais (tabelas com user_id);
-//   3. apaga a linha de `profiles`;
-//   4. remove o utilizador de auth (auth.admin.deleteUser) — precisa service_role.
+//   2. limpa livros e avatares do titular no Storage;
+//   3. desliga o programa e remove os registos pessoais em ordem;
+//   4. remove a conta de Auth e o perfil por cascata.
 //
 // O cliente invoca via supabase.functions.invoke('delete-account').
 //
 // Deploy (uma vez):  supabase functions deploy delete-account
 // Injetados automaticamente: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_ANON_KEY
 //
-// MANTER SINCRONIZADO com src/lib/account.ts → USER_DATA_TABLES.
+import { USER_DATA_TABLES } from '../_shared/account-tables.ts'
 
-import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!
-
-// Ordem filhos → pais (igual a src/lib/account.ts).
-const USER_DATA_TABLES = [
-  'habit_logs', 'habits', 'checkins', 'focus_sessions', 'user_badges',
-  'goal_milestones', 'goals_90', 'reminders', 'agenda_events', 'day_item_checks', 'transactions',
-  'user_assessments', 'life_area_scores', 'body_measurements', 'training_entries',
-  'training_plans', 'diet_meals', 'diet_plans', 'book_bookmarks', 'book_highlights',
-  'book_notes', 'book_progress', 'reading_sessions', 'reading_preferences', 'books',
-  'quit_relapses', 'quit_habits', 'program_tasks', 'programs', 'weekly_challenges',
-  'weekly_league_snapshots', 'push_subscriptions',
-]
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -41,8 +30,21 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 }
 
-// Tabela inexistente (opcional/não implantada) não deve abortar o apagamento.
-const IGNORABLE = new Set(['PGRST205', '42P01'])
+// Os objetos pertencem ao titular pelo primeiro segmento do caminho.
+// Em caso de interrupção a listagem seguinte só inclui objetos ainda existentes.
+async function removeUserFiles(admin: SupabaseClient, userId: string, bucket: string) {
+  const storage = admin.storage.from(bucket)
+  let previous: string | undefined
+  for (;;) {
+    const { data, error } = await storage.list(userId, { limit: 100, sortBy: { column: 'name', order: 'asc' } })
+    if (error || !data) return false
+    if (!data.length) return true
+    if (previous === data[0].name || data.some(file => !file.id || /[/\\]/.test(file.name))) return false
+    previous = data[0].name
+    const result = await storage.remove(data.map(file => userId + '/' + file.name))
+    if (result.error) return false
+  }
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
@@ -62,19 +64,20 @@ Deno.serve(async (req) => {
   const userId = user.id
   const admin = createClient(SUPABASE_URL, SERVICE_ROLE)
 
-  // 1+2. Apaga dados pessoais.
-  const failed: string[] = []
+  // Manter a autenticação disponível para recuperar operações parciais.
+  const partial = () => json({ error: 'Eliminação incompleta. Verifica a conta.' }, 500)
+  for (const bucket of ['book-content', 'avatars']) {
+    if (!await removeUserFiles(admin, userId, bucket)) return partial()
+  }
+  const { error: linkError } = await admin.from('profiles').update({ program_id: null }).eq('id', userId)
+  if (linkError) return partial()
   for (const table of USER_DATA_TABLES) {
     const { error } = await admin.from(table).delete().eq('user_id', userId)
-    if (error && !IGNORABLE.has(error.code ?? '')) failed.push(`${table}: ${error.message}`)
+    if (error) return partial()
   }
-  // 3. Apaga o perfil.
-  const { error: profErr } = await admin.from('profiles').delete().eq('id', userId)
-  if (profErr && !IGNORABLE.has(profErr.code ?? '')) failed.push(`profiles: ${profErr.message}`)
 
-  // 4. Remove o utilizador de auth.
-  const { error: delErr } = await admin.auth.admin.deleteUser(userId)
-  if (delErr) return json({ error: `Falha ao remover a conta: ${delErr.message}`, partial: failed }, 500)
-
-  return json({ ok: true, warnings: failed })
+  // A FK profiles_id_fkey elimina o perfil juntamente com auth.users.
+  const { error } = await admin.auth.admin.deleteUser(userId)
+  if (error) return partial()
+  return json({ ok: true })
 })

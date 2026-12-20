@@ -7,6 +7,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
+import { recoveryAuth } from '@/lib/recovery'
 import { withDeadline } from '@/lib/supabase-fetch'
 
 const TERMS_VERSION = 'beta-2026-06-28'
@@ -27,8 +28,8 @@ const NET_ERROR = 'Não foi possível contactar o servidor. Verifica a ligação
 
 const inp: React.CSSProperties = {
   width: '100%', height: 50, padding: '0 16px', borderRadius: 13,
-  background: 'var(--surface-2)', border: '1px solid rgba(var(--ink-rgb),.12)',
-  color: 'var(--text1)', fontFamily: 'DM Sans, sans-serif', fontSize: 14, outline: 'none',
+  background: 'var(--surface-2)', border: '1px solid rgba(var(--ink-rgb),.45)',
+  color: 'var(--text1)', fontFamily: 'DM Sans, sans-serif', fontSize: 16,
 }
 const lbl: React.CSSProperties = {
   display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text2)', marginBottom: 7,
@@ -49,13 +50,14 @@ export default function AuthPage() {
   // Um erro de rede/timeout chega como AuthRetryableFetchError, cuja `message`
   // é ilegível (`{}`). Traduzimos para algo accionável em vez de a mostrar crua.
   function authErrorText(message: string): string {
+    if (message === 'Email not confirmed') return 'Confirma o e-mail antes de entrar.'
     if (message === 'Invalid login credentials') return 'Email ou password incorrectos.'
     if (!message || message === '{}') return NET_ERROR
     return message
   }
 
   async function submit() {
-    if (!email.trim() || !password) return
+    if (loading || !email.trim() || !password) return
     if (isNew && !accepted) { setError('Precisas de aceitar os Termos e a Política de Privacidade.'); return }
     setLoading(true); setError('')
 
@@ -78,18 +80,22 @@ export default function AuthPage() {
             },
             // Link de confirmação volta SEMPRE para o domínio atual (evita
             // depender do "Site URL" fixo no Supabase, que pode estar obsoleto).
-            emailRedirectTo: `${window.location.origin}/hoje`,
+            emailRedirectTo: `${window.location.origin}/auth/confirmar`,
           },
         }), AUTH_TIMEOUT_MS)
         if (signUp === null) { setError(NET_ERROR); return }
         if (signUp.error) { setError(authErrorText(signUp.error.message)); return }
 
-        // Login imediato após registo
-        const auto = await withDeadline(
-          supabase.auth.signInWithPassword({ email: email.trim(), password }),
-          AUTH_TIMEOUT_MS,
-        )
-        if (auto === null || auto.error) { setError('Conta criada! Faz login manualmente.'); return }
+        // Com confirmação obrigatória não há sessão até à troca do código.
+        // Evitar uma segunda autenticação e uma falsa confirmação de criação.
+        if (!signUp.data.session) {
+          setPassword('')
+          setShowPw(false)
+          setAccepted(false)
+          setIsNew(false)
+          setError('✓ Verifica o teu e-mail. Se receberes um link de confirmação, abre-o neste navegador. Se já tens conta, podes entrar.')
+          return
+        }
       } else {
         // Login
         const signIn = await withDeadline(
@@ -111,11 +117,19 @@ export default function AuthPage() {
 
   async function resetPassword() {
     if (!email.trim()) { setError('Introduz o teu email primeiro.'); return }
-    const { error: e } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${window.location.origin}/auth`,
-    })
-    if (e) setError(e.message)
-    else setError('✓ Email de recuperação enviado.')
+    if (loading) return
+    setLoading(true)
+    setError('')
+    try {
+      const result = await withDeadline(recoveryAuth().resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/auth/recuperar`,
+      }), AUTH_TIMEOUT_MS)
+      if (!result) setError(NET_ERROR)
+      else if (result.error) setError('Não foi possível pedir o link. Verifica o e-mail e tenta de novo mais tarde.')
+      else setError('✓ Pedido recebido. Se existir uma conta, abre o link enviado por e-mail neste navegador.')
+    } finally {
+      setLoading(false)
+    }
   }
 
   // Login social. A implementação é real (Supabase OAuth); só falta ativar os
@@ -139,67 +153,7 @@ export default function AuthPage() {
   }
 
   return (
-    <div className="orbit-auth">
-      {/* Layout e responsividade (media queries não são possíveis inline).
-          Base = mobile "Hero Glow"; ≥820px = split-screen com showcase. */}
-      <style>{`
-        .orbit-auth { position: fixed; inset: 0; z-index: 50; overflow-y: auto;
-          background: var(--bg0); display: flex; flex-direction: column; }
-        .orbit-form-col { display: flex; flex-direction: column; min-height: 100%; }
-        .orbit-hero { position: relative; padding: 60px 26px 22px;
-          background:
-            radial-gradient(420px 300px at 50% -10%, rgba(232,168,56,.20), transparent 62%),
-            radial-gradient(360px 320px at 100% 12%, rgba(127,119,221,.20), transparent 60%); }
-        .orbit-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
-        .orbit-pill { background: var(--surface-3); border: 1px solid var(--border);
-          border-radius: 100px; padding: 8px 13px; font-size: 12px; font-weight: 600;
-          color: var(--text2); display: inline-flex; align-items: center; gap: 6px;
-          white-space: nowrap; }
-        /* Pills flutuantes do showcase (painel sempre escuro) — estilo "vidro" */
-        .orbit-fpill { position: absolute; background: rgba(255,255,255,.08);
-          border: 1px solid rgba(255,255,255,.16); border-radius: 100px;
-          padding: 9px 15px; font-size: 12.5px; font-weight: 600; color: #F0EDE8;
-          backdrop-filter: blur(10px); display: flex; align-items: center; gap: 7px;
-          font-family: 'DM Sans', sans-serif; }
-        .orbit-form { margin: 6px 16px 0; background: var(--bg1);
-          border: 1px solid var(--border); border-radius: 22px; padding: 22px 20px; }
-        .orbit-legal { text-align: center; font-size: 11px; color: var(--text3);
-          line-height: 1.6; padding: 18px 26px 30px; }
-        .orbit-eye { position: absolute; right: 14px; top: 50%;
-          transform: translateY(-50%); background: none; border: none;
-          cursor: pointer; color: var(--text3); font-size: 15px; padding: 0; }
-        .orbit-dvd { display: flex; align-items: center; gap: 14px;
-          margin: 18px 0; font-size: 12px; color: var(--text3); }
-        .orbit-dvd::before, .orbit-dvd::after { content: ""; flex: 1; height: 1px;
-          background: var(--border); }
-        .orbit-soc { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-        .orbit-sbtn { height: 46px; border-radius: 12px; display: flex;
-          align-items: center; justify-content: center; gap: 9px; font-size: 13.5px;
-          font-weight: 600; cursor: pointer; background: var(--surface-2);
-          border: 1px solid var(--border); color: var(--text1);
-          font-family: 'DM Sans', sans-serif; }
-        .orbit-sbtn:disabled { opacity: .6; cursor: default; }
-        .orbit-showcase { display: none; }
-
-        @media (min-width: 820px) {
-          .orbit-auth { flex-direction: row; }
-          .orbit-form-col { flex: 0 0 46%; max-width: 620px; align-items: center;
-            justify-content: center; padding: 40px 22px; }
-          .orbit-hero { padding: 0; background: none; width: 100%; max-width: 340px; }
-          .orbit-pills { display: none; }
-          .orbit-form { margin: 0; width: 100%; max-width: 340px; background: none;
-            border: none; border-radius: 0; padding: 0; }
-          .orbit-legal { width: 100%; max-width: 340px; padding: 20px 0 0; }
-          .orbit-showcase { display: flex; flex: 1; position: relative;
-            overflow: hidden; align-items: center; justify-content: center;
-            border-left: 1px solid rgba(255,255,255,.07);
-            background:
-              radial-gradient(600px 500px at 60% 30%, rgba(127,119,221,.22), transparent 60%),
-              radial-gradient(500px 400px at 85% 100%, rgba(30,203,180,.18), transparent 60%),
-              #0c0e16; }
-        }
-      `}</style>
-
+    <div className="orbit-auth" role="main">
       {/* ─────────── Coluna do formulário (hero + card + legal) ─────────── */}
       <div className="orbit-form-col">
 
@@ -223,45 +177,44 @@ export default function AuthPage() {
         </div>
 
         {/* Card do formulário */}
-        <div className="orbit-form">
+        <form className="orbit-form" method="post" aria-label={isNew ? 'Criar conta' : 'Entrar'}
+          onSubmit={event => { event.preventDefault(); void submit() }}>
 
           {/* Nome (só no registo) */}
           {isNew && (
             <div style={{ marginBottom:13 }}>
-              <label style={lbl}>Nome</label>
-              <input value={name} onChange={e => setName(e.target.value)} placeholder="Como te chamas?" style={inp}
-                onFocus={e => e.target.style.borderColor='rgba(232,168,56,.6)'}
-                onBlur={e  => e.target.style.borderColor='rgba(var(--ink-rgb),.12)'} />
+              <label htmlFor="auth-name" style={lbl}>Nome</label>
+              <input id="auth-name" name="name" autoComplete="name"
+                value={name} onChange={e => setName(e.target.value)} placeholder="Como te chamas?" style={inp} />
             </div>
           )}
 
           {/* Email */}
           <div style={{ marginBottom:13 }}>
-            <label style={lbl}>E-mail</label>
-            <input value={email} onChange={e => setEmail(e.target.value)} type="email" placeholder="o.teu@email.com" style={inp}
-              onFocus={e => e.target.style.borderColor='rgba(232,168,56,.6)'}
-              onBlur={e  => e.target.style.borderColor='rgba(var(--ink-rgb),.12)'}
-              onKeyDown={e => e.key === 'Enter' && submit()} />
+            <label htmlFor="auth-email" style={lbl}>E-mail</label>
+            <input id="auth-email" name="email" autoComplete="email"
+              value={email} onChange={e => setEmail(e.target.value)} type="email" required placeholder="o.teu@email.com" style={inp} />
           </div>
 
           {/* Senha */}
           <div>
-            <label style={lbl}>Senha</label>
+            <label htmlFor="auth-password" style={lbl}>Senha</label>
             <div style={{ position:'relative' }}>
-              <input value={password} onChange={e => setPassword(e.target.value)}
-                type={showPw ? 'text' : 'password'} placeholder="Mínimo 6 caracteres"
-                style={{ ...inp, paddingRight:46 }}
-                onFocus={e => e.target.style.borderColor='rgba(232,168,56,.6)'}
-                onBlur={e  => e.target.style.borderColor='rgba(var(--ink-rgb),.12)'}
-                onKeyDown={e => e.key === 'Enter' && submit()} />
-              <button type="button" className="orbit-eye" onClick={() => setShowPw(v => !v)}>{showPw ? '🙈' : '👁'}</button>
+              <input id="auth-password" name="password" autoComplete={isNew ? 'new-password' : 'current-password'}
+                value={password} onChange={e => setPassword(e.target.value)}
+                type={showPw ? 'text' : 'password'} required placeholder="Mínimo 6 caracteres"
+                style={{ ...inp, paddingRight:50 }} />
+              <button type="button" className="orbit-eye" aria-controls="auth-password"
+                aria-label={showPw ? 'Ocultar senha' : 'Mostrar senha'} onClick={() => setShowPw(v => !v)}>
+                <span aria-hidden="true">{showPw ? '🙈' : '👁'}</span>
+              </button>
             </div>
           </div>
 
           {/* Esqueci a senha (só no login) */}
           {!isNew && (
             <div style={{ display:'flex', justifyContent:'flex-end', margin:'12px 0 18px' }}>
-              <button type="button" onClick={resetPassword} style={{ background:'none', border:'none', cursor:'pointer', color:'var(--gold-ink)', fontSize:13, fontWeight:600 }}>
+              <button type="button" disabled={loading} onClick={resetPassword} style={{ background:'none', border:'none', cursor:'pointer', color:'var(--auth-link)', fontSize:13, fontWeight:600 }}>
                 Esqueci a senha
               </button>
             </div>
@@ -271,16 +224,16 @@ export default function AuthPage() {
           {isNew && (
             <label style={{ display:'flex', gap:10, alignItems:'flex-start', margin:'16px 0 18px', cursor:'pointer' }}>
               <input
-                type="checkbox"
+                type="checkbox" required
                 checked={accepted}
                 onChange={e => setAccepted(e.target.checked)}
                 style={{ marginTop:2, width:16, height:16, accentColor:'var(--gold)', flexShrink:0, cursor:'pointer' }}
               />
-              <span style={{ fontSize:11.5, color:'var(--text3)', lineHeight:1.5 }}>
+              <span style={{ fontSize:11.5, color:'var(--text2)', lineHeight:1.5 }}>
                 Li e aceito os{' '}
-                <Link href="/termos" target="_blank" style={{ color:'var(--gold-ink)', textDecoration:'underline' }}>Termos de Uso</Link>{' '}
+                <Link href="/termos" target="_blank" style={{ color:'var(--auth-link)', textDecoration:'underline' }}>Termos de Uso</Link>{' '}
                 e a{' '}
-                <Link href="/privacidade" target="_blank" style={{ color:'var(--gold-ink)', textDecoration:'underline' }}>Política de Privacidade</Link>,
+                <Link href="/privacidade" target="_blank" style={{ color:'var(--auth-link)', textDecoration:'underline' }}>Política de Privacidade</Link>,
                 e <b>consinto o tratamento dos meus dados de saúde</b> (peso, sono,
                 humor) para o funcionamento do app.
               </span>
@@ -289,21 +242,21 @@ export default function AuthPage() {
 
           {/* Erro / sucesso */}
           {error && (
-            <div style={{
+            <div role={error.startsWith('✓') ? 'status' : 'alert'} style={{
               padding:'10px 14px', borderRadius:10, marginBottom:16, fontSize:13,
               background: error.startsWith('✓') ? 'rgba(30,203,180,.1)' : 'rgba(226,75,74,.1)',
               border: `0.5px solid ${error.startsWith('✓') ? 'rgba(30,203,180,.3)' : 'rgba(226,75,74,.3)'}`,
-              color: error.startsWith('✓') ? 'var(--teal)' : '#E24B4A',
+              color: 'var(--text1)',
             }}>{error}</div>
           )}
 
           {/* Botão principal */}
-          <button onClick={submit} disabled={loading || !canSubmit} style={{
+          <button type="submit" disabled={loading || !canSubmit} style={{
             width:'100%', height:52, border:'none', borderRadius:14, cursor: canSubmit ? 'pointer' : 'default',
             display:'flex', alignItems:'center', justifyContent:'center', gap:8,
             fontFamily:'Inter, sans-serif', fontWeight:700, fontSize:15, transition:'all .15s',
             background: canSubmit ? 'var(--gold)' : 'var(--bg3)',
-            color:      canSubmit ? 'var(--on-bright)' : 'var(--text3)',
+            color:      canSubmit ? 'var(--on-bright)' : 'var(--text2)',
             opacity: loading ? 0.7 : 1,
           }}>
             {loading ? 'A processar…' : isNew ? 'Criar conta →' : 'Entrar →'}
@@ -332,18 +285,18 @@ export default function AuthPage() {
           {/* Alternar login / registo */}
           <p style={{ textAlign:'center', marginTop:20, fontSize:13, color:'var(--text2)' }}>
             {isNew ? 'Já tens conta? ' : 'Sem conta? '}
-            <button type="button" onClick={() => { setIsNew(v => !v); setError('') }} style={{ background:'none', border:'none', cursor:'pointer', color:'var(--gold-ink)', fontWeight:700, fontSize:13, padding:0 }}>
+            <button type="button" disabled={loading} onClick={() => { setIsNew(v => !v); setShowPw(false); setError('') }} style={{ background:'none', border:'none', cursor:'pointer', color:'var(--auth-link)', fontWeight:700, fontSize:13, padding:0 }}>
               {isNew ? 'Entrar' : 'Criar conta'}
             </button>
           </p>
-        </div>
+        </form>
 
         {/* Rodapé legal */}
         <p className="orbit-legal">
           Os teus dados são isolados por conta e a ligação é cifrada (HTTPS).{' '}
-          <Link href="/privacidade" style={{ color:'var(--text3)', textDecoration:'underline' }}>Privacidade</Link>
+          <Link href="/privacidade" style={{ color:'var(--text2)', textDecoration:'underline' }}>Privacidade</Link>
           {' · '}
-          <Link href="/termos" style={{ color:'var(--text3)', textDecoration:'underline' }}>Termos</Link>
+          <Link href="/termos" style={{ color:'var(--text2)', textDecoration:'underline' }}>Termos</Link>
         </p>
       </div>
 

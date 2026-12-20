@@ -1,22 +1,41 @@
 import type { Question, Answers } from '@/types'
 
-const DRAFT_KEY = 'nexus_onboarding_v2_draft'
+// Os rascunhos antigos sem titular nunca são associados a outra conta.
+const draftKey = (userId: string) => 'nexus_onboarding_v2_draft_' + userId
+const assessmentKey = (userId: string) => 'nexus_assessment_' + userId
 
-export function saveDraft(answers: Partial<Answers>): void {
-  localStorage.setItem(DRAFT_KEY, JSON.stringify(answers))
+export function saveDraft(userId: string, answers: Partial<Answers>): void {
+  localStorage.setItem(draftKey(userId), JSON.stringify(answers))
 }
 
-export function loadDraft(): Partial<Answers> {
+export function loadDraft(userId: string): Partial<Answers> {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY)
-    return raw ? JSON.parse(raw) : {}
+    const raw = localStorage.getItem(draftKey(userId))
+    return raw ? JSON.parse(raw) ?? {} : {}
   } catch {
     return {}
   }
 }
 
-export function clearDraft(): void {
-  localStorage.removeItem(DRAFT_KEY)
+export function clearDraft(userId: string): void {
+  localStorage.removeItem(draftKey(userId))
+}
+
+export function saveAssessment(userId: string, id: string, answers: Answers) {
+  sessionStorage.setItem(assessmentKey(userId), JSON.stringify({ id, answers }))
+}
+
+export function loadAssessment(userId: string): { id: string; answers: Answers } | null {
+  try {
+    const raw = sessionStorage.getItem(assessmentKey(userId))
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export function clearAssessment(userId: string) {
+  sessionStorage.removeItem(assessmentKey(userId))
 }
 
 export async function submitAssessment(
@@ -36,7 +55,7 @@ export async function submitAssessment(
     .single()
 
   if (error) throw error
-  clearDraft()
+  clearDraft(userId)
   return data.id
 }
 

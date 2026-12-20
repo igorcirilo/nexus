@@ -15,6 +15,7 @@
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import webpush from 'npm:web-push@3.6.7'
+import { deliver, deliveryStats, type SourceKind } from './delivery.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -33,10 +34,10 @@ if (VAPID_PUBLIC && VAPID_PRIVATE) {
 
 const DOW: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
 
-function nowParts(tz: string): { hhmm: string; dow: number; date: string } {
+function nowParts(tz: string, now: Date): { hhmm: string; dow: number; date: string } {
   const fmt = new Intl.DateTimeFormat('en-CA', {
     timeZone: tz,
-    hour12: false,
+    hourCycle: 'h23',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -44,7 +45,7 @@ function nowParts(tz: string): { hhmm: string; dow: number; date: string } {
     minute: '2-digit',
     weekday: 'short',
   })
-  const parts = Object.fromEntries(fmt.formatToParts(new Date()).map((p) => [p.type, p.value]))
+  const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]))
   return {
     hhmm: `${parts.hour}:${parts.minute}`,
     dow: DOW[parts.weekday as string] ?? 0,
@@ -114,9 +115,7 @@ interface Habit {
 
 interface Sub {
   user_id: string
-  endpoint: string
-  p256dh: string
-  auth: string
+  id: string
   timezone: string | null
   created_at: string
 }
@@ -143,7 +142,7 @@ async function fetchForUsers<T>(
 }
 
 Deno.serve(async (req) => {
-  if (CRON_SECRET && req.headers.get('x-cron-secret') !== CRON_SECRET) {
+  if (!CRON_SECRET || req.headers.get('x-cron-secret') !== CRON_SECRET) {
     return new Response('forbidden', { status: 403 })
   }
   if (!VAPID_PUBLIC || !VAPID_PRIVATE) {
@@ -152,7 +151,7 @@ Deno.serve(async (req) => {
 
   const supabase = createClient(SUPABASE_URL, SERVICE_ROLE)
 
-  // Início do minuto actual — barreira contra reenvios duplicados.
+  // Fixar o mesmo minuto para todos, mesmo que o processamento demore.
   const minuteStart = new Date()
   minuteStart.setSeconds(0, 0)
 
@@ -170,7 +169,7 @@ Deno.serve(async (req) => {
   // receber nada, por isso e esta lista que define o universo de trabalho.
   const { data: allSubs, error: subsError } = await supabase
     .from('push_subscriptions')
-    .select('user_id, endpoint, p256dh, auth, timezone, created_at')
+    .select('id, user_id, timezone, created_at')
     .order('created_at', { ascending: false })
 
   if (subsError) {
@@ -187,12 +186,13 @@ Deno.serve(async (req) => {
     subsByUser.set(s.user_id, arr)
   }
 
+  const stats = deliveryStats()
   const targetUserIds = [...subsByUser.keys()]
 
   // Sem ninguem para notificar nao ha razao para tocar nas outras tabelas —
   // o caso da esmagadora maioria das 1440 execucoes diarias.
   if (targetUserIds.length === 0) {
-    return new Response(JSON.stringify({ ok: true, due: 0, sent: 0 }), {
+    return new Response(JSON.stringify({ ok: true, ...stats }), {
       headers: { 'Content-Type': 'application/json' },
     })
   }
@@ -211,6 +211,7 @@ Deno.serve(async (req) => {
           .from('reminders')
           .select('id, user_id, title, description, time, days, type, date, last_sent_at')
           .eq('active', true)
+          .is('completed_at', null)
           .in('user_id', ids)),
       fetchForUsers<AgendaEvent>(targetUserIds, (ids) =>
         supabase
@@ -255,31 +256,42 @@ Deno.serve(async (req) => {
     habitByUser.set(h.user_id, arr)
   }
 
-  let due = 0
-  let sent = 0
-
   for (const [userId, subs] of subsByUser) {
-    // Fuso do dispositivo mais recente; fallback para subscrições antigas.
     const tz = subs.find((s) => s.timezone)?.timezone || FALLBACK_TZ
-    const { hhmm, dow, date } = nowParts(tz)
-
-    const deliver = async (payload: string) => {
-      due++
-      for (const s of subs) {
-        try {
-          await webpush.sendNotification(
-            { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
-            payload
-          )
-          sent++
-        } catch (e) {
-          const status = (e as { statusCode?: number }).statusCode
-          if (status === 404 || status === 410) {
-            await supabase.from('push_subscriptions').delete().eq('endpoint', s.endpoint)
-          }
-        }
-      }
+    let local: ReturnType<typeof nowParts>
+    try {
+      local = nowParts(tz, minuteStart)
+    } catch {
+      stats.errors++
+      continue
     }
+    const { hhmm, dow, date } = local
+
+    const dispatch = (kind: SourceKind, source: string, payload: string) => deliver(
+      { owner: userId, kind, source, day: date, time: hhmm }, subs, payload, {
+        async claim(item, subscription) {
+          const { data, error } = await supabase.rpc('claim_push_delivery', {
+            p_owner: item.owner, p_subscription: subscription, p_kind: item.kind,
+            p_source: item.source, p_day: item.day, p_time: item.time,
+          })
+          if (error) throw error
+          return data
+        },
+        send(device, body) {
+          return webpush.sendNotification(
+            { endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } },
+            body,
+          )
+        },
+        async finish(owner, claim, outcome) {
+          const { data, error } = await supabase.rpc('finish_push_delivery', {
+            p_owner: owner, p_claim: claim.id, p_state: outcome,
+            p_expired_endpoint: outcome === 'expired' ? claim.endpoint : null,
+          })
+          return !error && data === true
+        },
+      }, stats,
+    )
 
     // ── Lembretes (recorrentes ou avulsos com date) ────────────────────────
     for (const r of reminderByUser.get(userId) ?? []) {
@@ -293,14 +305,12 @@ Deno.serve(async (req) => {
       if (!r.time || String(r.time).slice(0, 5) !== hhmm) continue
       if (r.last_sent_at && new Date(r.last_sent_at) >= minuteStart) continue
 
-      await deliver(JSON.stringify({
+      await dispatch('reminder', r.id, JSON.stringify({
         title: r.title || 'NEXUS',
         body: r.description || defaultBody(r.type),
         url: urlForType(r.type),
         tag: `reminder-${r.id}`,
       }))
-
-      await supabase.from('reminders').update({ last_sent_at: new Date().toISOString() }).eq('id', r.id)
     }
 
     // ── Eventos da agenda ──────────────────────────────────────────────────
@@ -310,14 +320,12 @@ Deno.serve(async (req) => {
       const targetHhmm = e.all_day ? ALLDAY_NOTIFY_HHMM : (e.time ? String(e.time).slice(0, 5) : null)
       if (!targetHhmm || targetHhmm !== hhmm) continue
 
-      await deliver(JSON.stringify({
+      await dispatch('event', e.id, JSON.stringify({
         title: e.title || 'Evento na agenda',
         body: e.description || (e.all_day ? 'Tens um evento hoje 📅' : 'Tens um evento agora 📅'),
         url: '/calendario',
         tag: `event-${e.id}`,
       }))
-
-      await supabase.from('agenda_events').update({ notified_at: new Date().toISOString() }).eq('id', e.id)
     }
 
     // ── Hábitos ────────────────────────────────────────────────────────────
@@ -330,30 +338,34 @@ Deno.serve(async (req) => {
 
     if (dueHabits.length > 0) {
       // Não chatear com hábitos já concluídos hoje (na data local do utilizador).
-      const { data: logs } = await supabase
+      const { data: logs, error: logError } = await supabase
         .from('habit_logs')
         .select('habit_id')
         .eq('user_id', userId)
         .eq('date', date)
         .eq('completed', true)
+      if (logError) {
+        stats.errors++
+        continue
+      }
       const done = new Set((logs ?? []).map((l) => l.habit_id as string))
 
       for (const h of dueHabits) {
         if (done.has(h.id)) continue
 
-        await deliver(JSON.stringify({
+        await dispatch('habit', h.id, JSON.stringify({
           title: h.name || 'Hábito',
           body: 'Está na hora deste hábito ✅',
           url: '/habitos',
           tag: `habit-${h.id}`,
         }))
-
-        await supabase.from('habits').update({ last_notified_at: new Date().toISOString() }).eq('id', h.id)
       }
     }
   }
 
-  return new Response(JSON.stringify({ ok: true, due, sent }), {
+  const ok = stats.errors + stats.rejected + stats.unknown + stats.expired === 0
+  return new Response(JSON.stringify({ ok, ...stats }), {
+    status: stats.errors ? 500 : 200,
     headers: { 'Content-Type': 'application/json' },
   })
 })

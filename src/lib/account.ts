@@ -1,117 +1,144 @@
-// src/lib/account.ts
-// Operações de conta com impacto legal (LGPD/GDPR): apagamento completo dos
-// dados do utilizador, reset de progresso e exportação (portabilidade).
-//
-// IMPORTANTE: a lista USER_DATA_TABLES é a ÚNICA fonte de verdade das tabelas
-// que guardam dados pessoais. Ao criar uma tabela nova com `user_id`, adiciona-a
-// aqui — caso contrário o "Repor dados" e o "Apagar conta" deixam dados para
-// trás (foi exatamente o bug/risco que esta lista resolve).
+import { clearProjectionRequests } from '@/lib/projections'
+import { clearBodyStorage } from '@/lib/body-storage'
 import { supabase } from '@/lib/supabase'
+import { BOOK_CONTENT_BUCKET, bookContentPath, downloadBookPages } from '@/lib/book-content'
+import { clearDraft, clearAssessment } from '@/lib/onboarding-engine'
+import { USER_DATA_TABLES } from '../../supabase/functions/_shared/account-tables'
 
-// Ordem filhos → pais para respeitar foreign keys mesmo sem ON DELETE CASCADE.
-export const USER_DATA_TABLES = [
-  // Hábitos & rotina
-  'habit_logs',
-  'habits',
-  'checkins',
-  'focus_sessions',
-  'user_badges',
-  // Objetivos
-  'goal_milestones',
-  'goals_90',
-  // Agenda & lembretes
-  'reminders',
-  'agenda_events',
-  'day_item_checks',
-  // Finanças
-  'transactions',
-  // Avaliações / áreas da vida
-  'user_assessments',
-  'life_area_scores',
-  // Corpo (saúde — dados sensíveis)
-  'body_measurements',
-  'training_entries',
-  'training_plans',
-  'diet_meals',
-  'diet_plans',
-  // Leitura
-  'book_bookmarks',
-  'book_highlights',
-  'book_notes',
-  'book_progress',
-  'reading_sessions',
-  'reading_preferences',
-  'books',
-  // Largar vícios
-  'quit_relapses',
-  'quit_habits',
-  // Programa
-  'program_tasks',
-  'programs',
-  // Gamificação / ligas
-  'weekly_challenges',
-  'weekly_league_snapshots',
-  // Notificações
-  'push_subscriptions',
-] as const
+export { USER_DATA_TABLES }
 
-// Estado de perfil "limpo" pós-reset (mantém a conta, zera o progresso).
-export const PROFILE_RESET = {
-  level: 1, title: 'Recruta', streak_current: 0, streak_best: 0,
-  streak_last_date: null, mission_today: null, energy_today: 5,
-  onboarded: false, habit_level: null, program_id: null, onboarding_version: null,
-} as const
+type Row = Record<string, unknown>
 
-/**
- * Apaga TODAS as linhas de dados pessoais do utilizador (todas as tabelas com
- * user_id). Não toca na linha de `profiles` nem na conta de auth.
- * Devolve a lista de erros por tabela (vazia = sucesso total).
- */
-export async function purgeUserData(userId: string): Promise<{ table: string; message: string }[]> {
-  const errors: { table: string; message: string }[] = []
-  for (const table of USER_DATA_TABLES) {
-    const { error } = await supabase.from(table).delete().eq('user_id', userId)
-    // Ignora "tabela inexistente" (PGRST205 / 42P01): uma tabela opcional que
-    // não esteja implantada não deve fazer o reset reportar falha.
-    if (error && error.code !== 'PGRST205' && error.code !== '42P01') {
-      errors.push({ table, message: error.message })
+async function readProfile(userId: string) {
+  const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).single()
+  if (error || !data || data.id !== userId) throw new Error('Não foi possível confirmar o perfil.')
+  return data
+}
+
+// A API pode devolver menos linhas do que o limite pedido. Usar a contagem
+// exata, avançar pelo tamanho recebido e rejeitar páginas incompletas.
+async function readRows(table: string, key: string, id: string): Promise<Row[]> {
+  const rows: Row[] = []
+  const seen = new Set<unknown>()
+  let total: number | undefined
+  do {
+    const { data, error, count } = await supabase.from(table)
+      .select('*', { count: 'exact' }).eq(key, id).order('id')
+      .range(rows.length, rows.length + 499)
+    if (error || !data || count == null || (total !== undefined && count !== total)
+      || (!data.length && count > rows.length) || rows.length + data.length > count) {
+      throw new Error('Não foi possível confirmar todos os registos.')
+    }
+    total = count
+    for (const row of data) {
+      if (row[key] !== id || !row.id || seen.has(row.id)) throw new Error('Registo inválido ou duplicado.')
+      seen.add(row.id)
+      rows.push(row)
+    }
+  } while (rows.length < total)
+  return rows
+}
+
+export async function exportUserData(userId: string): Promise<Record<string, unknown>> {
+  const profile = await readProfile(userId)
+  const tables: Record<string, Row[]> = {}
+  for (const table of USER_DATA_TABLES) tables[table] = await readRows(table, 'user_id', userId)
+  // Estas duas tabelas pertencem ao titular através do programa.
+  tables.program_days = []
+  tables.program_weeks = []
+  for (const program of tables.programs) {
+    for (const table of ['program_days', 'program_weeks']) {
+      const rows = await readRows(table, 'program_id', String(program.id))
+      for (const row of rows) tables[table].push(row)
     }
   }
-  return errors
-}
-
-/**
- * "Repor todos os dados": apaga os dados e repõe o perfil para o estado inicial,
- * mantendo a conta ativa. Agora cobre TODAS as tabelas (antes ficavam para trás
- * peso/saúde, treino, dieta, leitura, vícios, etc.).
- */
-export async function resetUserData(userId: string): Promise<{ ok: boolean; errors: { table: string; message: string }[] }> {
-  const errors = await purgeUserData(userId)
-  const { error } = await supabase.from('profiles').update(PROFILE_RESET as Record<string, unknown>).eq('id', userId)
-  if (error) errors.push({ table: 'profiles', message: error.message })
-  return { ok: errors.length === 0, errors }
-}
-
-/**
- * Exporta todos os dados do utilizador num único objeto (portabilidade — LGPD
- * art. 18 / GDPR art. 20). Inclui o perfil e cada tabela de dados.
- */
-export async function exportUserData(userId: string): Promise<Record<string, unknown>> {
-  const out: Record<string, unknown> = {
+  for (const book of tables.books) {
+    if (!book.content_path) continue
+    const path = bookContentPath(userId, String(book.id))
+    if (book.content_path !== path) throw new Error('Referência de livro inválida.')
+    const pages = await downloadBookPages(path)
+    if (!pages) throw new Error('Não foi possível obter as páginas de um livro.')
+    book.raw_content = { ...(book.raw_content as Row | null), pages }
+  }
+  return {
     _meta: {
-      app: 'Nexus',
-      exported_at: new Date().toISOString(),
-      user_id: userId,
-      format: 'json-v1',
+      app: 'Nexus', exported_at: new Date().toISOString(), user_id: userId, format: 'json-v1',
+      scope: 'Perfil, dados da aplicação e páginas dos livros. Avatar por URL. Exclui dados locais e credenciais de acesso.',
     },
+    profile, ...tables,
   }
-  const { data: profile } = await supabase.from('profiles').select('*').eq('id', userId).single()
-  out.profile = profile ?? null
-  for (const table of USER_DATA_TABLES) {
-    const { data } = await supabase.from(table).select('*').eq('user_id', userId)
-    out[table] = data ?? []
+}
+
+export function clearLocalProgress(userId: string) {
+  clearProjectionRequests(userId)
+  clearBodyStorage(userId)
+  clearDraft(userId)
+  clearAssessment(userId)
+  for (const prefix of ['nexus_budgets_', 'nexus_recurring_skips_', 'nexus_monthclose_seen_']) {
+    localStorage.removeItem(prefix + userId)
   }
-  return out
+}
+
+async function listBookFiles(userId: string): Promise<string[]> {
+  const paths: string[] = []
+  for (;;) {
+    const { data, error } = await supabase.storage.from(BOOK_CONTENT_BUCKET)
+      .list(userId, { limit: 100, offset: paths.length, sortBy: { column: 'name', order: 'asc' } })
+    if (error || !data) throw new Error('Falha ao consultar os ficheiros.')
+    for (const file of data) {
+      if (!/^[\w-]+\.json$/.test(file.name)) throw new Error('Ficheiro de leitura não reconhecido.')
+      paths.push(userId + '/' + file.name)
+    }
+    if (data.length < 100) return paths
+  }
+}
+
+type ResetRequest = { id: string; previous: string | null; files: string[] }
+
+// O PostgreSQL confirma o pedido no mesmo commit da reposição. O Storage
+// fica fora da transação. Só remover os ficheiros inventariados antes dela.
+export async function resetUserData(userId: string) {
+  const key = 'nexus_reset_' + userId
+  let committed = false
+  try {
+    const profile = await readProfile(userId)
+    if (!('reset_id' in profile)) throw new Error('Migração pendente.')
+    const pending = localStorage.getItem(key)
+    const request: ResetRequest = pending ? JSON.parse(pending) : {
+      id: crypto.randomUUID(), previous: profile.reset_id, files: await listBookFiles(userId),
+    }
+    if (!request.id || !Array.isArray(request.files)) throw new Error('Pedido inválido.')
+    if (profile.reset_id !== request.id) {
+      if (profile.reset_id !== request.previous) {
+        localStorage.removeItem(key)
+        return { ok: false, error: 'O perfil mudou. Atualiza a página e verifica os dados.' }
+      }
+      // Antes do commit a conta ainda pode ter recebido novos livros.
+      if (pending) request.files = await listBookFiles(userId)
+      localStorage.setItem(key, JSON.stringify(request))
+      const { data, error } = await supabase.rpc('reset_my_progress', {
+        p_user_id: userId, p_request_id: request.id, p_previous_id: request.previous,
+      })
+      if (error || data !== request.id) throw new Error('Reposição por confirmar.')
+    }
+    committed = true
+    clearLocalProgress(userId)
+    const originals = new Set(request.files)
+    const remaining = (await listBookFiles(userId)).filter(path => originals.has(path))
+    for (let i = 0; i < remaining.length; i += 100) {
+      const { error } = await supabase.storage.from(BOOK_CONTENT_BUCKET).remove(remaining.slice(i, i + 100))
+      if (error) throw new Error('Remoção pendente.')
+    }
+    if (remaining.length && (await listBookFiles(userId)).some(path => originals.has(path))) {
+      throw new Error('Ficheiros pendentes.')
+    }
+    localStorage.removeItem(key)
+    return { ok: true }
+  } catch {
+    return { ok: false, error: committed
+      ? 'Progresso reposto. Falta limpar ficheiros ou dados locais. Retoma neste dispositivo.'
+      : 'Não foi possível confirmar a reposição. Verifica a ligação e retoma neste dispositivo.' }
+  }
 }
 
 /** Dispara o download do export como ficheiro JSON no browser. */
@@ -127,14 +154,10 @@ export function downloadUserDataFile(data: Record<string, unknown>) {
   URL.revokeObjectURL(url)
 }
 
-/**
- * Apaga a conta por completo: dados + linha de perfil + utilizador de auth.
- * A remoção do utilizador de auth exige a service_role → corre numa Edge
- * Function (`delete-account`). O cliente invoca-a com o JWT da sessão.
- */
-export async function deleteAccount(): Promise<{ ok: boolean; error?: string }> {
+export async function deleteAccount() {
   const { data, error } = await supabase.functions.invoke('delete-account', { body: {} })
-  if (error) return { ok: false, error: error.message }
-  if (data && (data as { error?: string }).error) return { ok: false, error: (data as { error: string }).error }
+  if (error || data?.ok !== true || data.error || data.warnings?.length) {
+    return { ok: false, error: 'Não foi possível confirmar a eliminação completa. Verifica o estado da conta antes de repetir.' }
+  }
   return { ok: true }
 }
