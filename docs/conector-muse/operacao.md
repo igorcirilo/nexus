@@ -4,8 +4,8 @@
 
 1. Na aplicação de destino, adicionar um servidor MCP remoto com OAuth. No domínio principal, o endereço é `https://nexus301.vercel.app/api/mcp`. O cliente deve suportar HTTPS, POST com respostas JSON, descoberta, registo de cliente com retorno HTTPS e autorização com PKCE S256.
 2. Entrar no Nexus, conferir o domínio apresentado e recusar se o pedido não tiver sido iniciado por si. Durante o piloto, a primeira autorização exige um convite individual. Um convite não dá acesso à conta nem substitui o login.
-3. Confirmar o fuso e ativar as áreas necessárias. Começar com a consulta da agenda, de hábitos e de lembretes. Testar “O que tenho hoje?” e comparar com Hoje. Ativar escrita com aprovação apenas quando a leitura estiver correta.
-4. Pedir “Concluí a caminhada e amanhã às nove quero ligar para a oficina”. Abrir Perfil → Assistentes de IA → Pedidos. Aprovar cada item pretendido. A aprovação grava a alteração. Conferir os recibos e a aplicação. Usar Atualizar para obter pedidos que chegaram com o painel aberto.
+3. Confirmar o fuso e escolher as ações necessárias. Começar com a consulta da agenda, de hábitos e de lembretes e o resumo do dia. Testar “O que tenho hoje?” e comparar com Hoje. Mudar para Assistente e selecionar a conclusão de hábitos e a criação de lembretes quando a leitura estiver correta.
+4. Pedir “Concluí a caminhada e amanhã às nove quero ligar para a oficina”. Abrir Perfil → Assistentes de IA → Pedidos. Aprovar cada item pretendido. A aprovação grava a alteração. Conferir os recibos e a aplicação. O painel verifica pedidos a cada 20 segundos quando visível. Hoje também avisa quando há pedidos pendentes.
 5. Revogar a ligação. A chamada seguinte deve pedir nova autorização. A revogação não apaga o histórico no assistente externo.
 
 ## Configuração OAuth
@@ -25,7 +25,13 @@ Preferir o registo dinâmico. Se o assistente exigir um ID e um segredo manuais,
 
 ## O que o servidor garante
 
-O catálogo fica em `src/lib/conector/catalogo.ts`. Uma área começa desativada. Apenas registar o estado de um hábito ou concluir um avulso admite automatização individual. Os restantes pedidos precisam de decisão no Nexus. Para uma conversa com várias ações, o cliente envia chamadas separadas com uma chave `pedido` por ação. Aguardar o recibo da primeira antes de iniciar uma ação dependente. Não há transação distribuída entre chamadas. Não há processamento de áudio no servidor, pagamento bancário nem envio proativo pela Muse.
+O catálogo fica em `src/lib/conector/catalogo.ts`. Em Perfil → Assistentes de IA → Permissões, “Próxima ligação” guarda preferências sem conceder acesso. Rever a seleção no consentimento OAuth. Para alterar uma ligação existente, usar “Gerir permissões”. Guardar alterações cancela os pedidos ainda pendentes dessa ligação.
+
+- **Consulta** permite apenas as leituras selecionadas.
+- **Assistente** envia cada alteração selecionada para aprovação no Nexus. O pedido expira em 15 minutos.
+- **Gestão autónoma** exige uma segunda seleção em cada operação que possa dispensar aprovação. As ações sensíveis e os conflitos ou duplicados detetados continuam a exigir uma decisão no Nexus.
+
+Sem seleção não há acesso. O Supabase Auth autentica o titular no Nexus. O Nexus emite os tokens OAuth do conector e verifica as permissões por ligação no Postgres. Para uma conversa com várias ações, o cliente envia chamadas separadas com uma chave `pedido` por ação. Aguardar o recibo da primeira antes de iniciar uma ação dependente. Não há transação distribuída entre chamadas. Não há processamento de áudio no servidor, pagamento bancário nem envio proativo pela Muse.
 
 Para planear a semana, pedir primeiro a comparação de hábitos com `rever_semana` e, se autorizado, os objetivos com `listar_objetivos`. Usar `horarios_livres` com `semana=true`, data de início, janela, duração e título. O servidor sugere no máximo um bloco por dia e identifica os dias incompletos. Ajustar as opções na conversa antes de enviar os pedidos de criação de eventos.
 
@@ -37,7 +43,7 @@ A função de entrada `public.nexus_connector` exige o segredo do servidor, mesm
 
 ## Configuração noutro ambiente
 
-- Aplicar as migrations do Nexus em ordem. A migração `conector_muse` requer as tabelas da aplicação e as funções de Projetado. O serviço começa fechado sem configuração.
+- Aplicar as migrations do Nexus em ordem. A migração `conector_muse` requer as tabelas da aplicação e as funções de Projetado. Aplicar também `conector_muse_autonomia` antes de atualizar o painel. O serviço começa fechado sem configuração.
 - Usar um segredo aleatório de 32 bytes ou mais em `NEXUS_MCP_KEY` no servidor. Preencher `nexus_mcp.config` com o SHA-256 hexadecimal do texto do segredo em `key_hash`, `enabled=true` e `pilot=true`. Para cada participante inserir apenas o SHA-256 hexadecimal do convite em `nexus_mcp.invites.hash`. Convites não usados expiram em 14 dias.
 - Configurar `NEXUS_MCP_ORIGIN` sem barra final se o domínio for diferente do principal. Não partilhar chave nem banco de produção com ambientes de teste. Usar as duas variáveis públicas Supabase já usadas pelo Nexus.
 - Com pg_cron, `nexus-mcp-retencao` chama `nexus_mcp.cleanup()` de cinco em cinco minutos. Na sua ausência programar a mesma chamada. Os argumentos e a prévia são limpos na decisão ou após expiração. Os metadados de acesso duram até 30 dias. Os recibos ficam associados à ligação até 30 dias após revogação ou expiração.

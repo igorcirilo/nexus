@@ -1,9 +1,11 @@
 import { allowed, json, body, call, authorization, random, sha } from '@/lib/conector/server'
-import { permissions, isObject } from '@/lib/conector/catalogo'
+import { validateSelection, isObject } from '@/lib/conector/catalogo'
 export async function GET(r: Request) {
   if (!allowed(r)) return json({ error: 'offline' }, 503)
   try {
-    return json(await call('panel', {}, true))
+    return json(
+      await call(new URL(r.url).searchParams.has('pendentes') ? 'pending_count' : 'panel', {}, true),
+    )
   } catch (e) {
     return json({ error: e instanceof Error && e.message === 'login' ? 'login' : 'indisponivel' }, 401)
   }
@@ -22,7 +24,7 @@ export async function POST(r: Request) {
         {
           ...c,
           tz: a.tz,
-          grants: permissions(a.grants),
+          grants: validateSelection(a.grants),
           code: sha(code),
           invite: typeof a.invite === 'string' ? sha(a.invite.trim()) : null,
         },
@@ -34,8 +36,10 @@ export async function POST(r: Request) {
       if (typeof a.oauth.state === 'string') target.searchParams.set('state', a.oauth.state)
       return json({ redirect: target.href })
     }
+    if (a.cmd === 'defaults')
+      return json(await call('defaults', { grants: validateSelection(a.grants) }, true))
     if (a.cmd === 'permissions')
-      return json(await call('permissions', { link: a.link, grants: permissions(a.grants) }, true))
+      return json(await call('permissions', { link: a.link, grants: validateSelection(a.grants) }, true))
     if (a.cmd === 'revoke') return json(await call('revoke', { link: a.link }, true))
     if (a.cmd === 'decision' && typeof a.approve === 'boolean')
       return json(

@@ -1,6 +1,6 @@
 import { uniqueLocalTime } from '@/lib/conector/time'
 import { allowed, body, call, discovery, headers, json, root, sha } from '@/lib/conector/server'
-import { Args, Grants, isObject, routes, tools, validate, visible } from '@/lib/conector/catalogo'
+import { Args, Grants, isObject, routes, tools, validate, visible, selection } from '@/lib/conector/catalogo'
 import { summary } from '@/lib/conector/summaries'
 
 export const dynamic = 'force-dynamic'
@@ -58,7 +58,9 @@ export async function POST(r: Request) {
     if (session.error === 'rate_limit') return json({ error: session.error }, 429, { 'Retry-After': '60' })
     if (!session.grants) return unauthorized()
     const g = session.grants as Grants
-    const allowedTools = Object.entries(tools).filter(([, t]) => visible(t, g) && !disabled().has(t.area))
+    const selected = selection(g)
+    const blocked = disabled()
+    const allowedTools = Object.entries(tools).filter(([, t]) => visible(t, selected) && !blocked.has(t.area))
     const payload = await body(r).catch(() => null)
     if (!payload) return fail(-32700, 'JSON inválido', 400)
     const { method, params } = payload
@@ -87,7 +89,13 @@ export async function POST(r: Request) {
       return result({
         tools: allowedTools.map(([name, t]) => ({
           name,
-          description: t.description,
+          description:
+            t.description +
+            (!t.write
+              ? ''
+              : selected[name] === 'auto'
+                ? ' Execução automática autorizada, salvo conflitos ou duplicados.'
+                : ' Exige aprovação em Perfil → Assistentes de IA → Pedidos no Nexus.'),
           annotations: {
             readOnlyHint: !t.write,
             openWorldHint: false,
@@ -125,25 +133,31 @@ export async function POST(r: Request) {
     if (op === 'resumir_dia') {
       value = {}
       for (const area of ['agenda', 'habitos', 'lembretes'])
-        if (g[area] && !disabled().has(area)) {
+        if (selected['listar_' + area] && !blocked.has(area)) {
           const data = await invoke('listar_' + area, args).catch(() => ({ error: 'indisponivel' }))
           value[area] = data
         }
     } else if (op === 'horarios_livres') {
       if (String(args.hora) >= String(args.fim)) return fail(-32602, 'Janela inválida')
       const end = args.semana ? new Date(Date.parse(date) + 6 * 86400000).toISOString().slice(0, 10) : date
-      value = await invoke('listar_agenda', { inicio: date, fim: end })
+      value = await invoke('horarios_livres', { inicio: date, fim: end })
     } else if (t.write || op === 'consultar_pedido') {
       value = await call(t.write ? 'prepare' : 'status', { ...base, op, area: t.area, args })
     } else value = await invoke(op, args)
     const response = {
       ...summary(op, value, args, date, tz),
+      ...(value.estado === 'pendente'
+        ? {
+            mensagem:
+              'Ainda não executado. Abre Perfil → Assistentes de IA → Pedidos no Nexus para aprovar ou recusar até 15 minutos após a criação.',
+          }
+        : {}),
       data_referencia: date,
       fuso: tz,
       nexus:
         root +
         (value.estado === 'pendente' || t.area === 'estado'
-          ? '/perfil/assistentes'
+          ? '/perfil/assistentes#pedidos'
           : t.area === 'rotina'
             ? '/hoje'
             : routes[t.area]),

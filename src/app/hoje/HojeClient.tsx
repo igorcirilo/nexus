@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { todayISO, phaseForHour } from '@/lib/date'
 import { sortByTimeWindow, isHabitDueOn } from '@/lib/habit-schedule'
+import AssistantReminder from './AssistantReminder'
 import Nav from '@/components/Nav'
 import RitmoBar from '@/components/RitmoBar'
 import FeedbackToast, { triggerToast } from '@/components/FeedbackToast'
@@ -501,6 +502,8 @@ export default function HojeClient({
           <Icon name="chevron-right" size={16} color="var(--text3)" />
         </a>
       </header>
+
+      <AssistantReminder />
 
       {/* Topo: nível + ritmo. */}
       {profile && <RitmoBar ritmo={ritmo} level={profile.level} title={profile.title} streakBest={profile.streak_best} />}

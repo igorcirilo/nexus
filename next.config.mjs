@@ -21,11 +21,14 @@ const nextConfig = {
   },
   async redirects() {
     // Garantir que o regresso após login usa o mesmo caminho que o consentimento.
+    const panel = ['/configuracoes/integracoes', '/configuracoes/assistentes'].map((source) => ({
+      source, destination: '/perfil/assistentes', permanent: false,
+    }))
     return ['/authorize', '/api/mcp/authorize', '/api/mcp/oauth/authorize'].map((source) => ({
       source,
       destination: '/oauth/authorize',
       permanent: false,
-    }))
+    })).concat(panel)
   },
   async headers() {
     const privatePages = ['/oauth/:path*', '/perfil/assistentes'].map((source) => ({

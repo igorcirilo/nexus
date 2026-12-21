@@ -17,7 +17,9 @@ export const areas = {
   notas: 'Notas e destaques',
 }
 export type Area = keyof typeof areas
-export type Grants = Record<string, 'read' | 'ask' | 'auto' | 'busy'>
+export const levels = { consulta: 'Consulta', assistente: 'Assistente', autonoma: 'Gestão autónoma' } as const
+export type Level = keyof typeof levels
+export type Grants = Record<string, 'read' | 'ask' | 'auto' | 'busy' | Level>
 export type Args = Record<string, unknown>
 export const routes: Record<Area, string> = {
   agenda: '/calendario',
@@ -37,10 +39,30 @@ export const routes: Record<Area, string> = {
   leitura: '/leitura',
   notas: '/leitura',
 }
-export const automatic = ['registar_habito', 'concluir_lembrete']
+// Lista explícita. Novas ferramentas nascem sem permissão automática.
+export const automatic = [
+  'registar_habito',
+  'concluir_lembrete',
+  'criar_lembrete',
+  'criar_evento',
+  'criar_recorrencia',
+  'editar_lembrete',
+  'pausar_lembrete',
+  'reagendar_evento',
+  'criar_habito',
+  'ajustar_frequencia',
+  'registar_foco',
+  'criar_objetivo',
+  'criar_marco',
+  'concluir_marco',
+  'concluir_tarefa',
+  'atualizar_leitura',
+  'registar_leitura',
+]
 export const isObject = (v: unknown): v is Args => !!v && typeof v === 'object' && !Array.isArray(v)
 export function permissions(input: unknown): Grants {
   if (!isObject(input)) throw Error('permissions')
+  if (Object.hasOwn(input, 'nivel')) return validateSelection(input)
   const result: Grants = {}
   for (const [key, value] of Object.entries(input)) {
     if (
@@ -48,7 +70,12 @@ export function permissions(input: unknown): Grants {
       (value === 'read' || value === 'ask' || (key === 'agenda' && value === 'busy'))
     )
       result[key] = value
-    else if (automatic.includes(key) && value === 'auto') result[key] = value
+    else if (
+      ['registar_habito', 'concluir_lembrete'].includes(key) &&
+      value === 'auto' &&
+      input[tools[key].area] === 'ask'
+    )
+      result[key] = value
     else throw Error('permissions')
   }
   if (!Object.keys(areas).some((k) => result[k])) throw Error('permissions')
@@ -97,6 +124,7 @@ const pedido = {
   description: 'ID único por ação. Reutilize-o apenas ao repetir o mesmo pedido.',
 }
 export type Tool = {
+  name: string
   area: Area | 'rotina' | 'estado'
   write: boolean
   description: string
@@ -111,7 +139,7 @@ function read(
   properties: Tool['properties'] = {},
   required: string[] = [],
 ) {
-  tools[name] = { area, description, properties, required, write: false }
+  tools[name] = { name, area, description, properties, required, write: false }
 }
 function write(
   name: string,
@@ -122,6 +150,7 @@ function write(
 ) {
   const properties = { ...fields, pedido }
   tools[name] = {
+    name,
     area,
     description: description + '. Verifique o estado devolvido. Só anuncie sucesso após execução.',
     properties,
@@ -253,10 +282,56 @@ write('registar_leitura', 'leitura', 'Guardar sessão de leitura', {
 })
 write('guardar_nota', 'notas', 'Adicionar nota a livro', { id, pagina, texto: str(1000) })
 write('guardar_destaque', 'notas', 'Guardar excerto breve', { id, pagina, texto: str(400) })
+export const daySources = ['listar_agenda', 'listar_lembretes', 'listar_habitos']
+
+// Ligações anteriores mantêm as permissões por área até à primeira edição.
+export function selection(g: Grants): Grants {
+  if (g.nivel) return g
+  const selected: Grants = { nivel: 'consulta' }
+  for (const [name, t] of Object.entries(tools)) {
+    if (t.area === 'estado' || t.area === 'rotina') continue
+    const grant = g[t.area]
+    if (!grant) continue
+    if (!t.write) selected[name] = name === 'listar_agenda' && grant === 'busy' ? 'busy' : 'read'
+    else if (grant === 'ask') {
+      selected[name] =
+        g[name] === 'auto' && ['registar_habito', 'concluir_lembrete'].includes(name) ? 'auto' : 'ask'
+      if (selected.nivel !== 'autonoma')
+        selected.nivel = selected[name] === 'auto' ? 'autonoma' : 'assistente'
+    }
+  }
+  if (daySources.some((k) => selected[k])) selected.resumir_dia = 'read'
+  return selected
+}
+export function validateSelection(input: unknown): Grants {
+  if (!isObject(input) || typeof input.nivel !== 'string' || !Object.hasOwn(levels, input.nivel))
+    throw Error('nivel')
+  const selected: Grants = { nivel: input.nivel as Level }
+  for (const [key, value] of Object.entries(input)) {
+    if (key === 'nivel') continue
+    if (!Object.hasOwn(tools, key) || key === 'consultar_pedido') throw Error('ferramenta')
+    if (!tools[key].write) {
+      if (value !== 'read' && !(key === 'listar_agenda' && value === 'busy')) throw Error('consulta')
+    } else {
+      if (input.nivel === 'consulta' || (value !== 'ask' && value !== 'auto')) throw Error('operacao')
+      if (value === 'auto' && (input.nivel !== 'autonoma' || !automatic.includes(key)))
+        throw Error('automatica')
+    }
+    selected[key] = value
+  }
+  if (selected.resumir_dia && !daySources.some((k) => selected[k])) throw Error('resumo')
+  return selected
+}
 export function visible(t: Tool, g: Grants) {
-  if (t.area === 'estado') return true
-  if (t.area === 'rotina') return !!(g.agenda || g.lembretes || g.habitos)
-  return t.write ? g[t.area] === 'ask' : !!g[t.area]
+  const selected = selection(g)
+  if (t.area === 'estado') return Object.values(selected).some((v) => v === 'ask' || v === 'auto')
+  const name = t.name
+  const value = selected[name]
+  if (!t.write) return value === 'read' || (name === 'listar_agenda' && value === 'busy')
+  return (
+    (selected.nivel === 'assistente' || selected.nivel === 'autonoma') &&
+    (value === 'ask' || (value === 'auto' && selected.nivel === 'autonoma' && automatic.includes(name)))
+  )
 }
 export function validate(t: Tool, a: unknown): a is Args {
   if (!isObject(a) || t.required.some((k) => !Object.hasOwn(a, k))) return false

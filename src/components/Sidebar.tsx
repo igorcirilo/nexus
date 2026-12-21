@@ -12,6 +12,7 @@ const ITEMS = [
   { href: '/habitos',   label: 'Hábitos',     icon: CheckIcon    },
   { href: '/objetivos', label: 'Objectivos',  icon: TargetIcon   },
   { href: '/estatisticas', label: 'Estatísticas', icon: ActivityIcon },
+  { href: '/perfil/assistentes', label: 'Assistentes de IA', icon: AssistantIcon },
   { href: '/perfil',    label: 'Perfil',      icon: UserIcon     },
 ]
 
@@ -85,4 +86,8 @@ function BodyIcon({ active }: { active: boolean }) {
 
 function BookIcon({ active }: { active: boolean }) {
   return <Ico active={active}><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 0 4 23z"/><path d="M8 7h8"/><path d="M8 11h8"/></Ico>
+}
+
+function AssistantIcon({ active }: { active: boolean }) {
+  return <Ico active={active}><path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/></Ico>
 }

@@ -121,10 +121,15 @@ export default function PerfilHub({ profile, ritmo, badges, email, onEdit, onEdi
       {/* ── Hero Section ── */}
       <div style={{
         background: 'linear-gradient(180deg, rgba(127,119,221,0.20) 0%, var(--surface-page) 100%)',
-        padding: '40px 22px 28px',
+        padding: '64px 22px 28px',
         display: 'flex', flexDirection: 'column', alignItems: 'center',
         position: 'relative',
       }}>
+        <a href="/perfil/assistentes" style={{
+          position: 'absolute', top: 20, left: 20, padding: '9px 12px', borderRadius: 11,
+          background: 'rgba(245,200,66,0.14)', border: '1px solid rgba(245,200,66,0.4)',
+          color: 'var(--gold-ink)', fontSize: 12.5, fontWeight: 700, textDecoration: 'none',
+        }}>✦ Assistentes de IA</a>
         {/* Edit button */}
         <button
           onClick={() => (onEditAll ? onEditAll() : onEdit())}
@@ -400,7 +405,6 @@ export default function PerfilHub({ profile, ritmo, badges, email, onEdit, onEdi
         <SectionLabel>Áreas</SectionLabel>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           {[
-            { href: '/perfil/assistentes', label: 'Assistentes de IA', sub: 'Ligações, permissões e pedidos', icon: '✦', color: '#E8A838' },
             { href: '/habitos',   label: 'Hábitos',   sub: 'Os teus hábitos diários',      icon: '✅', color: '#00C896' },
             { href: '/estatisticas', label: 'Estatísticas', sub: 'Consistência, heatmap e áreas', icon: '📈', color: '#00D4C8' },
             { href: '/objetivos', label: 'Objetivos', sub: 'Metas e desafios de longo prazo', icon: '🎯', color: '#F5C842' },
