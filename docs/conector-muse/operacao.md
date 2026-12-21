@@ -2,11 +2,26 @@
 
 ## Ligar o primeiro cliente
 
-1. Na aplicação de destino, adicionar um servidor MCP remoto com OAuth. No domínio principal, o endereço é `https://nexus301.vercel.app/api/mcp`. O cliente deve suportar HTTPS, POST com respostas JSON, descoberta, registo dinâmico de cliente público com um URL de retorno HTTPS e autorização com PKCE S256.
+1. Na aplicação de destino, adicionar um servidor MCP remoto com OAuth. No domínio principal, o endereço é `https://nexus301.vercel.app/api/mcp`. O cliente deve suportar HTTPS, POST com respostas JSON, descoberta, registo de cliente com retorno HTTPS e autorização com PKCE S256.
 2. Entrar no Nexus, conferir o domínio apresentado e recusar se o pedido não tiver sido iniciado por si. Durante o piloto, a primeira autorização exige um convite individual. Um convite não dá acesso à conta nem substitui o login.
 3. Confirmar o fuso e ativar as áreas necessárias. Começar com a consulta da agenda, de hábitos e de lembretes. Testar “O que tenho hoje?” e comparar com Hoje. Ativar escrita com aprovação apenas quando a leitura estiver correta.
 4. Pedir “Concluí a caminhada e amanhã às nove quero ligar para a oficina”. Abrir Perfil → Assistentes de IA → Pedidos. Aprovar cada item pretendido. A aprovação grava a alteração. Conferir os recibos e a aplicação. Usar Atualizar para obter pedidos que chegaram com o painel aberto.
 5. Revogar a ligação. A chamada seguinte deve pedir nova autorização. A revogação não apaga o histórico no assistente externo.
+
+## Configuração OAuth
+
+Abrir `/api/mcp` no navegador mostra um guia em `/oauth/configurar`. Um pedido de autorização com os parâmetros OAuth é encaminhado para `/oauth/authorize`. Clientes MCP sem token continuam a receber o desafio HTTP 401 com a localização dos metadados para iniciar a descoberta.
+
+| Campo | Valor no domínio principal |
+|---|---|
+| Servidor MCP | `https://nexus301.vercel.app/api/mcp` |
+| Autorização | `https://nexus301.vercel.app/oauth/authorize` |
+| Token | `https://nexus301.vercel.app/oauth/token` |
+| Registo | `https://nexus301.vercel.app/oauth/register` |
+| Âmbito | `nexus` |
+| PKCE | `S256` |
+
+Preferir o registo dinâmico. Se o assistente exigir um ID e um segredo manuais, abrir “A Muse pede credenciais manuais?” no guia, indicar o URL de retorno exato fornecido pelo cliente e escolher o método adequado. São suportados `none`, `client_secret_basic` e `client_secret_post`. O convite é usado apenas no consentimento do Nexus. As credenciais de registo não dão acesso aos dados sem o OAuth e as permissões por ligação.
 
 ## O que o servidor garante
 

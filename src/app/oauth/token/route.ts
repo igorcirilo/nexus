@@ -1,3 +1,4 @@
+import { authenticateClient } from '@/lib/conector/oauth-client'
 import { createHash } from 'node:crypto'
 import { allowed, json, body, call, random, resource, sha } from '@/lib/conector/server'
 export async function POST(r: Request) {
@@ -6,14 +7,19 @@ export async function POST(r: Request) {
     const a = await body(r, true)
     const exchange = a.grant_type === 'authorization_code'
     if (!exchange && a.grant_type !== 'refresh_token') return json({ error: 'unsupported_grant_type' }, 400)
-    if (typeof a.client_id !== 'string' || (a.resource !== undefined && a.resource !== resource))
-      throw Error()
+    if (a.resource !== undefined && a.resource !== resource) throw Error()
+    let client: string
+    try {
+      client = authenticateClient(r.headers.get('authorization'), a)
+    } catch {
+      return json({ error: 'invalid_client' }, 401, { 'WWW-Authenticate': 'Basic realm="Nexus"' })
+    }
     const access_token = random(),
       refresh_token = random()
     const p: Record<string, unknown> = {
       new_access: sha(access_token),
       new_refresh: sha(refresh_token),
-      client: a.client_id,
+      client,
     }
     if (exchange) {
       if (

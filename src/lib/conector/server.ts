@@ -1,6 +1,7 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createServerSupabase } from '@/lib/supabase-server'
 import { createClient } from '@supabase/supabase-js'
+import { acceptsRedirect } from './oauth-client'
 import { Args, isObject } from './catalogo'
 
 export const root = process.env.NEXUS_MCP_ORIGIN || 'https://nexus301.vercel.app'
@@ -60,32 +61,17 @@ export async function call(cmd: string, p: Args, panel = false) {
   if (error || !isObject(data)) throw Error('database')
   return data
 }
-export function clientId(uri: string) {
-  const url = new URL(uri)
-  if (
-    uri.length > 1024 ||
-    url.protocol !== 'https:' ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    url.searchParams.has('code') ||
-    url.searchParams.has('state')
-  )
-    throw Error('callback')
-  return createHmac('sha256', gateway()!)
-    .update('client:' + uri)
-    .digest('base64url')
-}
 export function authorization(a: Args) {
   if (
     typeof a.redirect_uri !== 'string' ||
-    a.client_id !== clientId(a.redirect_uri) ||
+    typeof a.client_id !== 'string' ||
+    !acceptsRedirect(a.client_id, a.redirect_uri) ||
     a.response_type !== 'code' ||
     a.code_challenge_method !== 'S256' ||
     typeof a.code_challenge !== 'string' ||
     !/^[\w-]{43}$/.test(a.code_challenge) ||
     (a.resource !== undefined && a.resource !== resource) ||
-    (a.scope !== undefined && a.scope !== 'nexus') ||
+    (a.scope !== undefined && a.scope !== '' && a.scope !== 'nexus') ||
     (a.state !== undefined && (typeof a.state !== 'string' || a.state.length > 2048))
   )
     throw Error('oauth')

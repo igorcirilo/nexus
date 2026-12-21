@@ -11,6 +11,35 @@ const unauthorized = () =>
   })
 const disabled = () => new Set((process.env.NEXUS_MCP_DISABLED || '').split(','))
 export async function GET(r: Request) {
+  // Só a navegação humana muda de página. O cliente MCP precisa do 401 para
+  // descobrir o servidor OAuth, incluindo pedidos sem um cabeçalho Accept.
+  const accept = r.headers.get('accept') ?? ''
+  if (
+    !r.headers.has('authorization') &&
+    accept.includes('text/html') &&
+    !accept.includes('text/event-stream') &&
+    !r.headers.has('mcp-protocol-version')
+  ) {
+    const source = new URL(r.url)
+    const target = new URL('/oauth/configurar', root)
+    if (source.searchParams.has('client_id') && source.searchParams.has('redirect_uri')) {
+      target.pathname = '/oauth/authorize'
+      for (const field of [
+        'client_id',
+        'redirect_uri',
+        'response_type',
+        'code_challenge',
+        'code_challenge_method',
+        'resource',
+        'scope',
+        'state',
+      ]) {
+        const value = source.searchParams.get(field)
+        if (value !== null) target.searchParams.set(field, value)
+      }
+    }
+    return new Response(null, { status: 307, headers: { ...headers, Location: target.href } })
+  }
   if (!r.headers.has('authorization')) return unauthorized()
   return new Response(null, { status: 405, headers: { ...headers, Allow: 'POST' } })
 }
