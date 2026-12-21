@@ -107,7 +107,10 @@ export default function AuthPage() {
       }
 
       navigating = true
-      window.location.href = '/hoje'
+      const match = new URLSearchParams(location.search).get('assistente') === '1'
+      const next = match ? sessionStorage.getItem('nexus-consent') : null
+      if (match) sessionStorage.removeItem('nexus-consent')
+      window.location.href = next?.startsWith('/oauth/authorize?') || next === '/perfil/assistentes' ? next : '/hoje'
     } finally {
       // Acontece o que acontecer — inclusive uma excepção lançada pelo auth-js,
       // como o timeout de 5s a adquirir o lock — o botão volta ao estado normal.

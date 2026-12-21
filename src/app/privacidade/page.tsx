@@ -55,11 +55,24 @@ export default function PrivacidadePage() {
         <p>
           Estes fornecedores podem processar dados fora do teu país; quando tal
           ocorre, é feito ao abrigo das salvaguardas legais aplicáveis. A região
-          dos dados está configurada em [REGIÃO DO PROJETO SUPABASE].
+          dos dados está configurada em Irlanda (eu-west-1).
+        </p>
+        <p>
+          Se ligares um assistente externo, ele recebe os dados das áreas que
+          autorizares, que podem incluir informação financeira e de saúde. Consulta
+          a política desse serviço antes de autorizar. Em Perfil → Assistentes de IA
+          podes limitar ou revogar o acesso. A revogação não apaga as cópias que
+          o assistente já tenha recebido.
         </p>
       </Section>
 
       <Section n={4} title="Por quanto tempo guardamos">
+        <p>
+          Os pedidos de assistentes expiram em 15 minutos. Os dados da prévia são
+          eliminados na decisão ou na limpeza após expiração. Os registos de acesso
+          duram até 30 dias. Os recibos sem o conteúdo do pedido são eliminados até
+          30 dias após o fim da ligação.
+        </p>
         <p>
           Guardamos os teus dados enquanto a conta existir. Quando usas
           &quot;Repor dados&quot; ou &quot;Apagar conta&quot;, os dados são removidos de imediato

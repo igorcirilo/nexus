@@ -400,6 +400,7 @@ export default function PerfilHub({ profile, ritmo, badges, email, onEdit, onEdi
         <SectionLabel>Áreas</SectionLabel>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           {[
+            { href: '/perfil/assistentes', label: 'Assistentes de IA', sub: 'Ligações, permissões e pedidos', icon: '✦', color: '#E8A838' },
             { href: '/habitos',   label: 'Hábitos',   sub: 'Os teus hábitos diários',      icon: '✅', color: '#00C896' },
             { href: '/estatisticas', label: 'Estatísticas', sub: 'Consistência, heatmap e áreas', icon: '📈', color: '#00D4C8' },
             { href: '/objetivos', label: 'Objetivos', sub: 'Metas e desafios de longo prazo', icon: '🎯', color: '#F5C842' },

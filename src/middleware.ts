@@ -13,7 +13,7 @@ const FETCH_TIMEOUT_MS = 2_500
 const TOTAL_DEADLINE_MS = 3_000
 
 // Rotas que nunca precisam de sessao fresca.
-const PUBLIC_ROUTES = ['/auth', '/termos', '/privacidade']
+const PUBLIC_ROUTES = ['/api/mcp', '/.well-known/', '/oauth/token', '/oauth/register', '/auth', '/termos', '/privacidade']
 
 type CookieWrite = { name: string; value: string; options: Record<string, unknown> }
 
