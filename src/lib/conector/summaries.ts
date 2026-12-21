@@ -1,6 +1,7 @@
 import { buildMonthSummary, buildBudgetSummary, categoryTotals, FinTx, reserveFlow } from '@/lib/finance'
 import { buildDayPlan, PlannerInput } from '@/lib/day-planner'
 import { Args } from './catalogo'
+import { uniqueLocalTime } from './time'
 
 const minutes = (value: unknown) => Number(String(value).slice(0, 2)) * 60 + Number(String(value).slice(3, 5))
 const clock = (value: number) =>
@@ -27,7 +28,26 @@ export function freeSlots(data: Args, a: Args) {
 }
 export function summary(op: string, v: Args, a: Args, date: string, tz: string): Args {
   if (v.error) return v
-  if (op === 'horarios_livres') return freeSlots(v, a)
+  if (op === 'horarios_livres') {
+    if (v.cursor) return { error: 'agenda_incompleta' }
+    const events = v.itens as Args[]
+    const propostas: Args[] = []
+    const incompletos: string[] = []
+    for (let i = 0; i < (a.semana ? 7 : 1); i++) {
+      const day = new Date(Date.parse(date) + i * 86400000).toISOString().slice(0, 10)
+      const slots = freeSlots({ itens: events.filter((e) => e.date === day) }, a)
+      if (!slots.opcoes) {
+        incompletos.push(day)
+        continue
+      }
+      for (const slot of slots.opcoes) {
+        if (!uniqueLocalTime(day, slot.inicio, tz) || !uniqueLocalTime(day, slot.fim, tz)) continue
+        propostas.push({ titulo: a.titulo ?? 'Foco', data: day, hora: slot.inicio, fim: slot.fim })
+        if (a.semana) break
+      }
+    }
+    return { propostas, dias_sem_confirmacao: incompletos, estado: 'sugestao_sem_reserva' }
+  }
   if (op === 'resumir_financas') {
     const txs = ((v.totais ?? []) as (FinTx & { periodo: string })[]).map((t) => ({
       ...t,

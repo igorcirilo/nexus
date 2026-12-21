@@ -72,3 +72,27 @@ it('rejeita hora local repetida ou inexistente em Lisboa', () => {
   expect(uniqueLocalTime('2027-10-31', '01:30', 'Europe/Lisbon')).toBe(false)
   expect(uniqueLocalTime('2027-10-31', '09:00', 'Europe/Lisbon')).toBe(true)
 })
+
+it('propõe uma semana sem reservar dias ocupados ou desconhecidos', () => {
+  const r = summary(
+    'horarios_livres',
+    {
+      itens: [
+        { date: '2027-04-12', time: '09:00', end_time: '10:00' },
+        { date: '2027-04-13', all_day: true },
+        { date: '2027-04-14', time: '11:00' },
+      ],
+    },
+    { semana: true, hora: '09:00', fim: '12:00', minutos: 60, titulo: 'Ler' },
+    '2027-04-12',
+    'Europe/Lisbon',
+  )
+  expect(r.propostas).toHaveLength(5)
+  expect((r.propostas as object[])[0]).toMatchObject({
+    titulo: 'Ler',
+    data: '2027-04-12',
+    hora: '10:00',
+    fim: '11:00',
+  })
+  expect(r.dias_sem_confirmacao).toEqual(['2027-04-14'])
+})

@@ -160,8 +160,8 @@ read(
 read(
   'horarios_livres',
   'agenda',
-  'Até três janelas livres com duração em minutos, no dia indicado.',
-  { data, hora, fim: hora, minutos: num(5, 720) },
+  'Propor blocos de foco sem gravar. Para planear sete dias, use semana=true e indique o título. Ajuste as sugestões com a pessoa antes de usar criar_evento.',
+  { data, hora, fim: hora, minutos: num(5, 720), semana: bool, titulo },
   ['data', 'hora', 'fim', 'minutos'],
 )
 write('reagendar_evento', 'agenda', 'Substituir título e horário do evento', { id, ...evento }, [

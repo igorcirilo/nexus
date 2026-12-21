@@ -102,7 +102,8 @@ export async function POST(r: Request) {
         }
     } else if (op === 'horarios_livres') {
       if (String(args.hora) >= String(args.fim)) return fail(-32602, 'Janela inválida')
-      value = await invoke('listar_agenda', { inicio: date, fim: date })
+      const end = args.semana ? new Date(Date.parse(date) + 6 * 86400000).toISOString().slice(0, 10) : date
+      value = await invoke('listar_agenda', { inicio: date, fim: end })
     } else if (t.write || op === 'consultar_pedido') {
       value = await call(t.write ? 'prepare' : 'status', { ...base, op, area: t.area, args })
     } else value = await invoke(op, args)
