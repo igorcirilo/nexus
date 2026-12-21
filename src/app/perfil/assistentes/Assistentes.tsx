@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
+import Setup from '@/app/oauth/configurar/Setup'
 import { areas, Area, Args, Grants, routes, tools, automatic } from '@/lib/conector/catalogo'
 import styles from './assistentes.module.css'
 
@@ -169,7 +170,7 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
   }
   useEffect(() => {
     zone(Intl.DateTimeFormat().resolvedOptions().timeZone)
-    setUrl(location.origin + '/api/mcp')
+    setUrl(location.origin)
     load()
   }, [])
   async function send(data: Args) {
@@ -279,21 +280,7 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
           <p>Escolhe o que cada assistente pode consultar e decide que alterações guardar.</p>
           <details open={!panel.links.length}>
             <summary>Ligar a Muse ou outro assistente</summary>
-            <p>
-              Adiciona um servidor MCP remoto no assistente. Usa este endereço e escolhe OAuth. Confirma o
-              domínio de retorno e as permissões no Nexus.
-            </p>
-            <code>{url}</code>
-            <button
-              onClick={() =>
-                navigator.clipboard.writeText(url).then(
-                  () => show('Endereço copiado.'),
-                  () => show('Seleciona e copia o endereço acima.'),
-                )
-              }
-            >
-              Copiar endereço
-            </button>
+            {url && <Setup root={url} />}
           </details>
           <nav>
             {['Pedidos', 'Ligações', 'Histórico'].map((t) => (
