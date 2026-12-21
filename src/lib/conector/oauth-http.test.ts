@@ -94,8 +94,9 @@ it('expõe apenas a descoberta pública da ligação em pedidos de outra origem'
 
 it('mantém a descoberta e o consentimento no mesmo emissor para caminhos relativos', async () => {
   const { default: config } = await import('../../../next.config.mjs')
-  const rewrites = await config.rewrites()
-  const redirects = await config.redirects()
+  const rewrites = await config.rewrites?.()
+  const redirects = await config.redirects?.()
+  if (!Array.isArray(rewrites) || !redirects) throw Error('Rotas OAuth ausentes')
   const destinations = [...rewrites, ...redirects]
   const routes = new Map(destinations.map(({ source, destination }) => [source, destination]))
   expect(routes.size).toBe(destinations.length)
