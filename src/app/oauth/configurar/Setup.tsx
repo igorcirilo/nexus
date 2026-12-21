@@ -68,8 +68,8 @@ export default function Setup({ root }: { root: string }) {
       </p>
       <h2>3. Autoriza no Nexus</h2>
       <p>
-        Quando a Muse abrir o Nexus, inicia sessão, confirma o domínio de retorno e escolhe as permissões. Usa
-        o convite apenas no campo “Convite do piloto”.
+        Quando a Muse abrir o Nexus, inicia sessão, confirma o domínio de retorno e escolhe as permissões.
+        Seleciona “Autorizar ligação” para voltar à Muse.
       </p>
       <details
         onToggle={(e) => {

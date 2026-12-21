@@ -318,3 +318,25 @@ it('isolates preferences and enforces each tool even within the same area', asyn
     expect((await rpc('prepare', { ...weight, grants: bad })).error).toBe('permissao')
   }
 })
+
+it('sem piloto, a primeira ligação exige sessão e consentimento, sem convite', async () => {
+  await db.exec('update nexus_mcp.config set pilot=false where enabled')
+  const request = {
+    client: 'muse',
+    callback: 'https://example.org/cb',
+    tz: 'UTC',
+    grants: { nivel: 'consulta', listar_habitos: 'read' },
+    code: 'first-without-invite',
+    challenge: 'pkce',
+  }
+  await actor('')
+  await expect(rpc('allow', request)).rejects.toThrow()
+  await actor(other)
+  expect(await rpc('panel')).toMatchObject({ invite: false, links: [] })
+  expect(await rpc('allow', request)).toEqual({ ok: true })
+  const links = (await rpc('panel')).links as Args[]
+  expect(links).toHaveLength(1)
+  expect(links[0].grants).toEqual(request.grants)
+  await actor(u)
+  expect((await rpc('revoke', { link: links[0].id })).error).toBe('indisponivel')
+})
