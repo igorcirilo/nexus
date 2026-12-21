@@ -260,3 +260,61 @@ it('hides event titles, cancels after permission changes and separates two conne
   await rpc('permissions', { link: current, grants: { lembretes: 'read' } })
   expect((await rpc('decision', { link: current, id: q.id, approve: true })).estado).toBe('cancelado')
 })
+
+it('isolates preferences and enforces each tool even within the same area', async () => {
+  await actor(u)
+  const current = ((await rpc('panel')).links as Args[])[0].id
+  const g = permissions({
+    nivel: 'autonoma',
+    horarios_livres: 'read',
+    criar_lembrete: 'auto',
+    registar_peso: 'ask',
+  })
+  expect((await rpc('defaults', { grants: g })).ok).toBe(true)
+  expect((await rpc('panel')).defaults).toEqual(g)
+  expect((await rpc('session', { access: 'second' })).grants).not.toEqual(g)
+  await actor(other)
+  expect((await rpc('panel')).defaults).toBeNull()
+  await actor('')
+  await expect(rpc('pending_count')).rejects.toThrow()
+  await actor(u)
+  await rpc('permissions', { link: current, grants: g })
+  const input = { access: 'second', grants: g, area: 'agenda', args: {} }
+  expect((await rpc('read', { ...input, op: 'listar_agenda' })).error).toBe('permissao')
+  const data = await rpc('read', { ...input, op: 'horarios_livres' })
+  expect((data.itens as Args[]).every((x) => x.title === 'Ocupado' && x.id === null)).toBe(true)
+  const create = {
+    ...input,
+    area: 'lembretes',
+    op: 'criar_lembrete',
+    args: { titulo: 'Novo único', data: today, pedido: 'new-reminder' },
+  }
+  expect((await rpc('prepare', { ...create, op: 'editar_lembrete' })).error).toBe('permissao')
+  expect((await rpc('prepare', { ...create, area: 'agenda' })).error).toBe('permissao')
+  expect((await rpc('prepare', create)).estado).toBe('executado')
+  const dup = await rpc('prepare', { ...create, args: { ...create.args, pedido: 'duplicate' } })
+  expect(dup.estado).toBe('pendente')
+  const weight = {
+    ...input,
+    area: 'peso',
+    op: 'registar_peso',
+    args: { kg: 65, data: today, pedido: 'sensitive' },
+  }
+  const q = await rpc('prepare', weight)
+  expect(q.estado).toBe('pendente')
+  expect((await rpc('pending_count')).count).toBe(2)
+  await actor(other)
+  expect((await rpc('pending_count')).count).toBe(0)
+  await actor(u)
+  expect((await rpc('decision', { link: current, id: q.id, approve: true })).estado).toBe('executado')
+  expect((await rpc('decision', { link: current, id: dup.id, approve: false })).estado).toBe('recusado')
+  expect((await rpc('pending_count')).count).toBe(0)
+  for (const bad of [
+    { ...g, registar_peso: 'auto' },
+    { nivel: 'consulta', registar_peso: 'ask' },
+  ]) {
+    expect(() => permissions(bad)).toThrow()
+    await rpc('permissions', { link: current, grants: bad })
+    expect((await rpc('prepare', { ...weight, grants: bad })).error).toBe('permissao')
+  }
+})

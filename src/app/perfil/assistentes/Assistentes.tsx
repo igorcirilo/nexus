@@ -1,8 +1,9 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import Link from 'next/link'
 import Setup from '@/app/oauth/configurar/Setup'
-import { areas, Area, Args, Grants, routes, tools, automatic } from '@/lib/conector/catalogo'
+import Autonomia, { overview } from './Autonomia'
+import { Area, Args, Grants, routes, tools } from '@/lib/conector/catalogo'
 import styles from './assistentes.module.css'
 
 type Connection = {
@@ -25,6 +26,7 @@ type Item = {
   before_state: Args | null
 }
 type Panel = {
+  defaults: Grants | null
   invite: boolean
   links: Connection[]
   requests: Item[]
@@ -50,66 +52,6 @@ const names: Record<string, string> = {
 const label = (s: string) => names[s] ?? s.replaceAll('_', ' ')
 const action = (s: string) =>
   s === 'criar_evento' ? 'Criar evento na agenda' : (tools[s]?.description.split('.')[0] ?? label(s))
-
-function Access({ initial, onSave, busy }: { initial: Grants; onSave: (g: Grants) => void; busy: boolean }) {
-  const [g, set] = useState(initial)
-  return (
-    <fieldset disabled={busy}>
-      <legend>Permissões por área</legend>
-      <p>
-        Consultar permite ler os dados da área. Com aprovação permite também preparar alterações para
-        decidires aqui.
-      </p>
-      {Object.entries(areas).map(([k, name]) => (
-        <div key={k}>
-          <label className={styles.row}>
-            {name}
-            <select
-              value={g[k] ?? ''}
-              onChange={(e) => {
-                const next = { ...g }
-                if (e.target.value) next[k] = e.target.value as Grants[string]
-                else delete next[k]
-                for (const op of automatic) if (tools[op].area === k) delete next[op]
-                set(next)
-              }}
-            >
-              <option value="">Desativado</option>
-              {k === 'agenda' && <option value="busy">Só ocupação</option>}
-              <option value="read">Consultar</option>
-              <option value="ask">Com aprovação</option>
-            </select>
-          </label>
-          {g[k] === 'ask' &&
-            automatic
-              .filter((op) => tools[op].area === k)
-              .map((op) => (
-                <label key={op} className={styles.choice}>
-                  <input
-                    type="checkbox"
-                    checked={g[op] === 'auto'}
-                    onChange={(e) => {
-                      const next = { ...g }
-                      if (e.target.checked) next[op] = 'auto'
-                      else delete next[op]
-                      set(next)
-                    }}
-                  />{' '}
-                  Permitir sem aprovação · {action(op)}
-                </label>
-              ))}
-        </div>
-      ))}
-      <p>
-        Os títulos podem revelar dados pessoais. A revogação bloqueia novos acessos e cancela pedidos
-        pendentes. Não apaga os dados já enviados ao assistente.
-      </p>
-      <button className={styles.primary} disabled={!Object.keys(g).length} onClick={() => onSave(g)}>
-        {Object.keys(initial).length ? 'Guardar e cancelar pendentes' : 'Autorizar ligação'}
-      </button>
-    </fieldset>
-  )
-}
 
 function Details({ data }: { data: Args }) {
   return (
@@ -146,11 +88,14 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
   const [tz, zone] = useState('')
   const [url, setUrl] = useState('')
   const [login, requireLogin] = useState(false)
-  const [tab, go] = useState('Pedidos')
+  const [tab, go] = useState('')
+  const version = useRef(0)
   async function load() {
+    const request = ++version.current
     try {
       const res = await fetch('/api/assistentes', { cache: 'no-store' })
       const value = await res.json()
+      if (request !== version.current) return
       if (value.error === 'login') {
         requireLogin(true)
         return
@@ -163,7 +108,15 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
         )
         return
       }
+      requireLogin(false)
       setPanel(value)
+      go(
+        (prev) =>
+          prev ||
+          (location.hash === '#pedidos' || value.requests.some((q: Item) => q.state === 'pendente')
+            ? 'Pedidos'
+            : 'Permissões'),
+      )
     } catch {
       show('Não foi possível carregar. Verifica a ligação e tenta novamente.')
     }
@@ -172,7 +125,19 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
     zone(Intl.DateTimeFormat().resolvedOptions().timeZone)
     setUrl(location.origin)
     load()
-  }, [])
+    if (oauth) return
+    function refresh() {
+      if (document.visibilityState === 'visible') void load()
+    }
+    const timer = setInterval(refresh, 20000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [oauth])
   async function send(data: Args) {
     lock(true)
     show('')
@@ -197,7 +162,11 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
           ? 'Os dados mudaram. Pede uma nova prévia ao assistente.'
           : result.estado
             ? 'Pedido ' + label(result.estado) + '.'
-            : 'Ligação atualizada.',
+            : data.cmd === 'defaults'
+              ? 'Preferências guardadas para a próxima ligação.'
+              : data.cmd === 'revoke'
+                ? 'Acesso revogado.'
+                : 'Permissões atualizadas.',
       )
       await load()
     } catch {
@@ -258,8 +227,9 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
               />
             </label>
           )}
-          <Access
-            initial={{}}
+          <Autonomia
+            button="Autorizar ligação"
+            initial={panel.defaults ?? {}}
             busy={busy}
             onSave={(grants) => send({ cmd: 'allow', oauth, tz, grants, invite })}
           />
@@ -277,20 +247,27 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
         </section>
       ) : (
         <>
-          <p>Escolhe o que cada assistente pode consultar e decide que alterações guardar.</p>
-          <details open={!panel.links.length}>
-            <summary>Ligar a Muse ou outro assistente</summary>
-            {url && <Setup root={url} />}
-          </details>
-          <nav>
-            {['Pedidos', 'Ligações', 'Histórico'].map((t) => (
+          <p>Escolhe o que a Muse e outros assistentes podem fazer na tua conta.</p>
+          <nav aria-label="Assistentes">
+            {['Permissões', 'Pedidos', 'Histórico'].map((t) => (
               <button key={t} aria-pressed={tab === t} onClick={() => go(t)}>
-                {t} {t === 'Pedidos' ? pending.length : t === 'Ligações' ? panel.links.length : ''}
+                {t}
+                {t === 'Pedidos' && <span aria-live="polite"> · {pending.length}</span>}
               </button>
             ))}
           </nav>
+          {pending.length > 0 && tab !== 'Pedidos' && (
+            <button className={styles.banner} onClick={() => go('Pedidos')}>
+              {pending.length === 1
+                ? '1 pedido aguarda aprovação'
+                : pending.length + ' pedidos aguardam aprovação'}{' '}
+              →
+            </button>
+          )}
           {tab === 'Pedidos' && (
             <>
+              <h2 id="pedidos">Pedidos de aprovação</h2>
+              <p>Revê cada alteração antes de aprovar. Os pedidos expiram após 15 minutos.</p>
               {!pending.length && <p>Não há pedidos a aguardar aprovação.</p>}
               {pending.map((item) => (
                 <section key={item.id}>
@@ -298,7 +275,7 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
                   <h2>{action(item.action)}</h2>
                   {item.before_state && <Details data={item.before_state} />}
                   {item.args && <Details data={item.args} />}
-                  <p>Prazo de decisão no teu dispositivo · {format(item.expires)}</p>
+                  <p>Decide até {format(item.expires)}</p>
                   <button
                     className={styles.primary}
                     disabled={busy || Date.parse(item.expires) <= Date.now()}
@@ -316,9 +293,10 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
               ))}
             </>
           )}
-          {tab === 'Ligações' &&
-            (!panel.links.length ? (
-              <p>Ainda não há ligações.</p>
+          <div hidden={tab !== 'Permissões'}>
+            <h2>Assistentes com acesso</h2>
+            {!panel.links.length ? (
+              <p>Ainda não há assistentes ligados.</p>
             ) : (
               panel.links.map((c) => (
                 <section key={c.id}>
@@ -327,9 +305,12 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
                     {c.tz} · Expira em {format(c.expires)}
                   </p>
                   <p>{c.last_seen ? 'Último acesso em ' + format(c.last_seen) : 'Sem acessos'}</p>
+                  <strong>{overview(c.grants)}</strong>
                   <details>
                     <summary>Gerir permissões</summary>
-                    <Access
+                    <Autonomia
+                      key={JSON.stringify(c.grants)}
+                      button="Guardar e cancelar pedidos pendentes"
                       initial={c.grants}
                       busy={busy}
                       onSave={(grants) => send({ cmd: 'permissions', link: c.id, grants })}
@@ -346,7 +327,26 @@ export default function Assistentes({ oauth, domain }: { oauth?: Args; domain?: 
                   </button>
                 </section>
               ))
-            ))}
+            )}
+            <section>
+              <h2>Próxima ligação</h2>
+              <p>
+                Estas preferências aparecem quando autorizares um novo assistente. Guardá-las não dá acesso
+                nem altera ligações atuais.
+              </p>
+              <Autonomia
+                key={JSON.stringify(panel.defaults)}
+                initial={panel.defaults ?? {}}
+                button="Guardar preferências"
+                busy={busy}
+                onSave={(grants) => send({ cmd: 'defaults', grants })}
+              />
+            </section>
+            <details>
+              <summary>Ligar a Muse ou outro assistente</summary>
+              {url && <Setup root={url} />}
+            </details>
+          </div>
           {tab === 'Histórico' && (
             <>
               <h2>Recibos</h2>
