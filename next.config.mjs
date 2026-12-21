@@ -2,12 +2,35 @@
 // completo do recurso e outros usam os endpoints convencionais na raiz.
 const metadata = '/.well-known/oauth-authorization-server'
 const protectedResource = '/.well-known/oauth-protected-resource'
+// Alguns clientes consultam o documento OAuth pelo caminho de descoberta
+// OpenID. Devolver apenas as capacidades OAuth reais do Nexus.
+const openid = '/.well-known/openid-configuration'
+const resourcePath = '/api/mcp'
+const bases = ['/api', resourcePath, '/mcp', '/oauth']
+const endpointPrefixes = [
+  '',
+  '/api',
+  '/api/oauth',
+  resourcePath,
+  resourcePath + '/oauth',
+  '/mcp',
+  '/mcp/oauth',
+]
 const aliases = [
-  { source: metadata + '/api/mcp', destination: metadata },
-  { source: '/api/mcp' + metadata, destination: metadata },
-  { source: '/api/mcp' + protectedResource, destination: protectedResource + '/api/mcp' },
+  { source: openid, destination: metadata },
+  ...bases.flatMap((base) =>
+    [metadata, openid].flatMap((doc) => [
+      { source: doc + base, destination: metadata },
+      { source: base + doc, destination: metadata },
+    ]),
+  ),
+  ...[resourcePath, '/mcp', '/api'].map((base) => ({
+    source: base + protectedResource,
+    destination: protectedResource + resourcePath,
+  })),
+  { source: protectedResource + '/mcp', destination: protectedResource + resourcePath },
   ...['register', 'token'].flatMap((action) =>
-    ['', '/api/mcp', '/api/mcp/oauth'].map((prefix) => ({
+    endpointPrefixes.map((prefix) => ({
       source: prefix + '/' + action,
       destination: '/oauth/' + action,
     })),
@@ -22,13 +45,17 @@ const nextConfig = {
   async redirects() {
     // Garantir que o regresso após login usa o mesmo caminho que o consentimento.
     const panel = ['/configuracoes/integracoes', '/configuracoes/assistentes'].map((source) => ({
-      source, destination: '/perfil/assistentes', permanent: false,
-    }))
-    return ['/authorize', '/api/mcp/authorize', '/api/mcp/oauth/authorize'].map((source) => ({
       source,
-      destination: '/oauth/authorize',
+      destination: '/perfil/assistentes',
       permanent: false,
-    })).concat(panel)
+    }))
+    return endpointPrefixes
+      .map((prefix) => ({
+        source: prefix + '/authorize',
+        destination: '/oauth/authorize',
+        permanent: false,
+      }))
+      .concat(panel, [{ source: '/mcp', destination: resourcePath, permanent: false }])
   },
   async headers() {
     const privatePages = ['/oauth/:path*', '/perfil/assistentes'].map((source) => ({

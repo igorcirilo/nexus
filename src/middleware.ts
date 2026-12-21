@@ -27,6 +27,14 @@ type CookieWrite = { name: string; value: string; options: Record<string, unknow
  * dois refreshes concorrentes a disputar a rotacao do mesmo refresh token.
  */
 export async function middleware(request: NextRequest) {
+  // Registar apenas etapas públicas da ligação. Nunca incluir parâmetros,
+  // URLs de retorno, credenciais, cookies ou segmentos livres.
+  const path = request.nextUrl.pathname
+  if (/^\/(?:api\/)?(?:mcp|oauth2?|authorize|register|token|\.well-known)(?:\/|$)/.test(path)) {
+    const known = /^(api|mcp|oauth2?|authorize|register|token|configurar|consent|callback|\.well-known|oauth-authorization-server|oauth-protected-resource|openid-configuration)$/
+    const route = path.split('/').slice(1,7).map(part => known.test(part) ? part : '*').join('/')
+    console.info('[nexus-mcp]', request.method, '/' + route)
+  }
   const response = NextResponse.next({ request: { headers: request.headers } })
 
   // Na propria pagina de login nao ha sessao util para refrescar: um cookie

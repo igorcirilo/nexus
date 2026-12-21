@@ -7,9 +7,24 @@ export const dynamic = 'force-dynamic'
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 const unauthorized = () =>
   json({ error: 'invalid_token' }, 401, {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'WWW-Authenticate',
     'WWW-Authenticate': 'Bearer resource_metadata="' + discovery + '"',
   })
 const disabled = () => new Set((process.env.NEXUS_MCP_DISABLED || '').split(','))
+// O navegador pode descobrir o emissor sem ter acesso às operações autenticadas.
+export function OPTIONS() {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...headers,
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, MCP-Protocol-Version',
+      'Access-Control-Max-Age': '600',
+    },
+  })
+}
 export async function GET(r: Request) {
   // Só a navegação humana muda de página. O cliente MCP precisa do 401 para
   // descobrir o servidor OAuth, incluindo pedidos sem um cabeçalho Accept.
@@ -45,9 +60,9 @@ export async function GET(r: Request) {
 }
 export async function POST(r: Request) {
   if (!allowed(r)) return json({ error: 'temporarily_unavailable' }, 503)
-  if (r.headers.has('origin') && r.headers.get('origin') !== root) return json({ error: 'origin' }, 403)
   const token = r.headers.get('authorization')?.match(/^Bearer ([\w-]{43})$/i)?.[1]
   if (!token) return unauthorized()
+  if (r.headers.has('origin') && r.headers.get('origin') !== root) return json({ error: 'origin' }, 403)
   const access = sha(token)
   let id: unknown = null
   const fail = (code: number, message: string, status = 200) =>
