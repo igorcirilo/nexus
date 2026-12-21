@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { GET, POST } from '@/app/api/mcp/route'
+import { GET, POST, OPTIONS } from '@/app/api/mcp/route'
 import { POST as register } from '@/app/oauth/register/route'
 import { POST as token } from '@/app/oauth/token/route'
 import { authorization, resource, root, discovery } from './server'
@@ -76,4 +76,35 @@ describe('Navegação e protocolo MCP', () => {
       }
     },
   )
+})
+
+it('expõe apenas a descoberta pública da ligação em pedidos de outra origem', async () => {
+  const origin = 'https://example.org'
+  expect(OPTIONS().status).toBe(204)
+  const res = await POST(new Request(resource, { method: 'POST', headers: { origin } }))
+  expect(res.status).toBe(401)
+  expect(res.headers.get('Access-Control-Expose-Headers')).toBe('WWW-Authenticate')
+  expect(res.headers.get('WWW-Authenticate')).toContain(discovery)
+  const privateRes = await POST(
+    new Request(resource, { method: 'POST', headers: { origin, authorization: 'Bearer ' + 'a'.repeat(43) } }),
+  )
+  expect(privateRes.status).toBe(403)
+  expect(privateRes.headers.has('Access-Control-Allow-Origin')).toBe(false)
+})
+
+it('mantém a descoberta e o consentimento no mesmo emissor para caminhos relativos', async () => {
+  const { default: config } = await import('../../../next.config.mjs')
+  const rewrites = await config.rewrites()
+  const redirects = await config.redirects()
+  const destinations = [...rewrites, ...redirects]
+  const routes = new Map(destinations.map(({ source, destination }) => [source, destination]))
+  expect(routes.size).toBe(destinations.length)
+  const metadata = '/.well-known/oauth-authorization-server'
+  const fallback = '/.well-known/openid-configuration'
+  for (const path of [fallback, fallback + '/api/mcp', '/api/mcp' + fallback, '/api' + metadata])
+    expect(routes.get(path)).toBe(metadata)
+  for (const endpoint of ['authorize', 'token', 'register'])
+    expect(routes.get('/api/oauth/' + endpoint)).toBe('/oauth/' + endpoint)
+  expect(routes.get('/mcp')).toBe('/api/mcp')
+  expect(routes.has('/oauth/authorize')).toBe(false)
 })

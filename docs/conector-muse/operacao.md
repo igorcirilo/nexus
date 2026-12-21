@@ -23,6 +23,12 @@ Abrir `/api/mcp` no navegador mostra um guia em `/oauth/configurar`. Um pedido d
 
 Preferir o registo dinâmico. Se o assistente exigir um ID e um segredo manuais, abrir “A Muse pede credenciais manuais?” no guia, indicar o URL de retorno exato fornecido pelo cliente e escolher o método adequado. São suportados `none`, `client_secret_basic` e `client_secret_post`. O convite é usado apenas no consentimento do Nexus. As credenciais de registo não dão acesso aos dados sem o OAuth e as permissões por ligação.
 
+### Diagnosticar um 404
+
+1. Confirmar o endereço MCP completo. O desafio 401 de uma chamada sem token deve indicar o documento de descoberta em `/.well-known/oauth-protected-resource/api/mcp`.
+2. Consultar `/.well-known/oauth-authorization-server` para localizar os três endpoints OAuth. O caminho alternativo `/.well-known/openid-configuration` também entrega os metadados OAuth. O Nexus não anuncia suporte a ID tokens OpenID.
+3. Na Vercel, filtrar os registos por `[nexus-mcp]` e pela hora da tentativa. O marcador contém apenas o método e segmentos conhecidos do caminho, sem parâmetros. Comparar a última etapa recebida com o domínio e o caminho do erro. Um erro no retorno ao cliente pode ocorrer fora do Nexus.
+
 ## O que o servidor garante
 
 O catálogo fica em `src/lib/conector/catalogo.ts`. Em Perfil → Assistentes de IA → Permissões, “Próxima ligação” guarda preferências sem conceder acesso. Rever a seleção no consentimento OAuth. Para alterar uma ligação existente, usar “Gerir permissões”. Guardar alterações cancela os pedidos ainda pendentes dessa ligação.
