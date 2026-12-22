@@ -48,6 +48,8 @@ const names: Record<string, string> = {
   valor: 'Valor (€)',
   desatualizado: 'desatualizado',
   sem_alteracao: 'sem alteração',
+  possivel_duplicado: 'não executado · possível duplicado',
+  conflito: 'não executado · conflito de horário',
 }
 const label = (s: string) => names[s] ?? s.replaceAll('_', ' ')
 const action = (s: string) =>

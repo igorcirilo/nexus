@@ -1,13 +1,22 @@
 'use client'
 import { useState } from 'react'
-import { automatic, daySources, Grants, Level, levels, selection, tools } from '@/lib/conector/catalogo'
+import {
+  automatic,
+  sensitive,
+  daySources,
+  Grants,
+  Level,
+  levels,
+  selection,
+  tools,
+} from '@/lib/conector/catalogo'
 import styles from './assistentes.module.css'
 
 const descriptions: Record<Level, string> = {
   consulta: 'Só permite as consultas selecionadas.',
   assistente: 'Cada alteração precisa da tua aprovação no Nexus.',
   autonoma:
-    'Só as operações que marcares para execução sem aprovação são automáticas. Conflitos e possíveis duplicados passam sempre pelos Pedidos.',
+    'Seleciona a operação e marca “Permitir sem aprovação” para a executar diretamente. Se o Nexus detetar um conflito ou possível duplicado, a operação fica bloqueada no Histórico.',
 }
 const labels: Record<string, string> = {
   resumir_dia: 'Resumir o dia com as consultas autorizadas',
@@ -22,10 +31,10 @@ const labels: Record<string, string> = {
 const choices = Object.values(tools).filter((t) => t.area !== 'estado')
 const groups = [
   { title: 'Consultas e preparação', options: choices.filter((t) => !t.write) },
-  { title: 'Operações', options: choices.filter((t) => t.write && automatic.includes(t.name)) },
+  { title: 'Operações', options: choices.filter((t) => t.write && !sensitive.includes(t.name)) },
   {
-    title: 'Sempre com aprovação no Nexus',
-    options: choices.filter((t) => t.write && !automatic.includes(t.name)),
+    title: 'Corpo, finanças e notas',
+    options: choices.filter((t) => t.write && sensitive.includes(t.name)),
   },
 ]
 export function overview(input: Grants) {
@@ -54,6 +63,13 @@ export default function Autonomia({
   const [g, set] = useState(() => selection(initial))
   const level = g.nivel as Level
   const sources = daySources.some((k) => g[k])
+  const enabledWrites = automatic.filter((k) => g[k] === 'ask' || g[k] === 'auto')
+  const waiting = enabledWrites.filter((k) => g[k] === 'ask').length
+  function setAutomatic(allow: boolean) {
+    const next = { ...g }
+    for (const k of enabledWrites) next[k] = allow ? 'auto' : 'ask'
+    set(next)
+  }
   function changeLevel(nivel: Level) {
     const next: Grants = { ...g, nivel }
     for (const t of choices) {
@@ -82,6 +98,25 @@ export default function Autonomia({
         </select>
       </label>
       <p>{descriptions[level]}</p>
+      {level === 'autonoma' && enabledWrites.length > 0 && (
+        <div>
+          <strong>
+            {enabledWrites.length - waiting} de {enabledWrites.length} escritas sem aprovação
+          </strong>
+          {enabledWrites.some((k) => sensitive.includes(k)) && (
+            <p>
+              A seleção inclui dados pessoais, financeiros ou de leitura. As alterações permitidas serão
+              gravadas diretamente no Nexus.
+            </p>
+          )}
+          <button type="button" onClick={() => setAutomatic(waiting > 0)}>
+            {waiting > 0
+              ? 'Permitir todas as escritas selecionadas sem aprovação'
+              : 'Exigir aprovação em todas as escritas'}
+          </button>
+          <p>A alteração só entra em vigor ao confirmar no fim deste formulário.</p>
+        </div>
+      )}
       {groups.slice(0, level === 'consulta' ? 1 : 3).map(({ title, options }) => (
         <details key={title} className={styles.group} open={options.some((t) => !!g[t.name])}>
           <summary>
@@ -90,6 +125,12 @@ export default function Autonomia({
               {options.filter((t) => !!g[t.name]).length}/{options.length}
             </span>
           </summary>
+          {level === 'autonoma' && options.some((t) => sensitive.includes(t.name)) && (
+            <p>
+              Permitir sem aprovação autoriza alterações diretas em dados pessoais e financeiros. Os registos
+              financeiros não movimentam dinheiro no banco.
+            </p>
+          )}
           {options.map(({ name, description }) => {
             const text = labels[name] ?? description.split('.')[0]
             const unavailable = name === 'resumir_dia' && !sources
@@ -112,7 +153,7 @@ export default function Autonomia({
                       checked={g[name] === 'busy'}
                       onChange={(e) => set({ ...g, [name]: e.target.checked ? 'busy' : 'read' })}
                     />
-                    Mostrar só ocupação, sem títulos nem identificadores
+                    Mostrar só ocupação, com uma referência anónima para sincronização
                   </label>
                 )}
                 {level === 'autonoma' && automatic.includes(name) && g[name] && (
