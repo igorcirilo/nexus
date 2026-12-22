@@ -35,7 +35,14 @@ O catálogo fica em `src/lib/conector/catalogo.ts`. Em Perfil → Assistentes de
 
 - **Consulta** permite apenas as leituras selecionadas.
 - **Assistente** envia cada alteração selecionada para aprovação no Nexus. O pedido expira em 15 minutos.
-- **Gestão autónoma** exige uma segunda seleção em cada operação que possa dispensar aprovação. As ações sensíveis e os conflitos ou duplicados detetados continuam a exigir uma decisão no Nexus.
+- **Gestão autónoma** permite escolher a execução direta de cada uma das 30 escritas, incluindo Corpo, Finanças, notas e destaques. Em “Gerir permissões” a opção em conjunto aplica-se apenas às escritas selecionadas. Confirmar no fim do formulário. As restantes operações selecionadas continuam a pedir aprovação.
+
+### Sincronização diária
+
+- Usar `id` e `data` para reconhecer uma ocorrência e conservar o `estado`. Um hábito ou treino mantém o ID do alvo para escrita. Quando existe, `registo_id` identifica a execução daquele dia. Refeições e recaídas expõem `registos`, livros incluem `sessoes`. Os resumos agregados não são registos individuais.
+- Em modo “só ocupação”, a agenda devolve `estado=ocupado` e `sync_id` estável por ligação. O ID de edição, o título e a conclusão continuam ocultos. Para reagendar, autorizar a consulta completa da agenda. Percorrer o `cursor` das listas paginadas.
+- Guardar o mesmo `pedido` ao repetir uma escrita na mesma ligação. O ID do recibo identifica o pedido e não deve ser usado como ID genérico do registo. Uma execução automática bloqueada por conflito ou possível duplicado fica no Histórico com `conflito` ou `possivel_duplicado`, sem escrita nem aprovação pendente. Resolver a causa antes de enviar outro pedido.
+- O cliente renova o acesso com o refresh token e tem de guardar a nova credencial após cada renovação. O endereço MCP mantém-se em `https://nexus301.vercel.app/api/mcp`. A ligação requer novo consentimento depois de 30 dias.
 
 Sem seleção não há acesso. O Supabase Auth autentica o titular no Nexus. O Nexus emite os tokens OAuth do conector e verifica as permissões por ligação no Postgres. Para uma conversa com várias ações, o cliente envia chamadas separadas com uma chave `pedido` por ação. Aguardar o recibo da primeira antes de iniciar uma ação dependente. Não há transação distribuída entre chamadas. Não há processamento de áudio no servidor, pagamento bancário nem envio proativo pela Muse.
 
@@ -49,7 +56,7 @@ A função de entrada `public.nexus_connector` exige o segredo do servidor, mesm
 
 ## Configuração noutro ambiente
 
-- Aplicar as migrations do Nexus em ordem. A migração `conector_muse` requer as tabelas da aplicação e as funções de Projetado. Aplicar também `conector_muse_autonomia` antes de atualizar o painel. O serviço começa fechado sem configuração.
+- Aplicar as migrations do Nexus em ordem. A migração `conector_muse` requer as tabelas da aplicação e as funções de Projetado. Aplicar também `conector_muse_autonomia` e `conector_muse_sync` antes de atualizar o painel. O serviço começa fechado sem configuração.
 - Usar um segredo aleatório de 32 bytes ou mais em `NEXUS_MCP_KEY` no servidor. Preencher `nexus_mcp.config` com o SHA-256 hexadecimal do texto do segredo em `key_hash`, `enabled=true` e `pilot=false`. A configuração explícita evita que uma nova chave reative a exigência de convite.
 - Configurar `NEXUS_MCP_ORIGIN` sem barra final se o domínio for diferente do principal. Não partilhar chave nem banco de produção com ambientes de teste. Usar as duas variáveis públicas Supabase já usadas pelo Nexus.
 - Com pg_cron, `nexus-mcp-retencao` chama `nexus_mcp.cleanup()` de cinco em cinco minutos. Na sua ausência programar a mesma chamada. Os argumentos e a prévia são limpos na decisão ou após expiração. Os metadados de acesso duram até 30 dias. Os recibos ficam associados à ligação até 30 dias após revogação ou expiração.

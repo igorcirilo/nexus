@@ -187,6 +187,34 @@ it('approves every write and protects the receipt from replay', async () => {
     'indisponivel',
   )
 }, 90000)
+it('devolve identificadores persistentes, datas e estados, incluindo registos internos', async () => {
+  for (const [op, t] of Object.entries(tools)) {
+    if (!op.startsWith('listar_')) continue
+    const read = () => rpc('read', { access: 'access', grants, op, area: t.area, args: {} })
+    const first = await read()
+    const second = await read()
+    const rows = first.itens as Args[]
+    if (op !== 'listar_programa') expect(rows.length, op).toBeGreaterThan(0)
+    for (const row of rows) {
+      expect(row.id, op).toBeTruthy()
+      expect(row.data, op).toBeTruthy()
+      expect(row.estado, op).toBeTruthy()
+      expect(
+        (second.itens as Args[]).find((x) => x.id === row.id),
+        op,
+      ).toEqual(row)
+      for (const key of ['registos', 'sessoes', 'marcos']) {
+        for (const nested of (row[key] as Args[]) ?? []) {
+          expect(nested, op).toMatchObject({
+            id: expect.any(String),
+            data: expect.any(String),
+            estado: expect.any(String),
+          })
+        }
+      }
+    }
+  }
+})
 it('detects changed targets, expires, rotates and revokes tokens', async () => {
   const id = await insert('reminders', 'title,date', "'avulso',current_date")
   const p = await prepare('concluir_lembrete', { id, pedido: 'changed-id' })
@@ -233,6 +261,9 @@ it('hides event titles, cancels after permission changes and separates two conne
   const data = await rpc('read', input)
   const rows = data.itens as Args[]
   expect(rows.length).toBeGreaterThan(0)
+  expect(rows[0].sync_id).toMatch(/^[a-f0-9]{64}$/)
+  expect(rows[0].estado).toBe('ocupado')
+  expect(((await rpc('read', input)).itens as Args[])[0].sync_id).toBe(rows[0].sync_id)
   expect(rows.every((x) => x.title === 'Ocupado' && x.id === null)).toBe(true)
   expect((await rpc('prepare', { ...input, op: 'criar_evento' })).error).toBe('permissao')
   expect(
@@ -293,7 +324,7 @@ it('isolates preferences and enforces each tool even within the same area', asyn
   expect((await rpc('prepare', { ...create, area: 'agenda' })).error).toBe('permissao')
   expect((await rpc('prepare', create)).estado).toBe('executado')
   const dup = await rpc('prepare', { ...create, args: { ...create.args, pedido: 'duplicate' } })
-  expect(dup.estado).toBe('pendente')
+  expect(dup.estado).toBe('possivel_duplicado')
   const weight = {
     ...input,
     area: 'peso',
@@ -302,15 +333,17 @@ it('isolates preferences and enforces each tool even within the same area', asyn
   }
   const q = await rpc('prepare', weight)
   expect(q.estado).toBe('pendente')
-  expect((await rpc('pending_count')).count).toBe(2)
+  expect((await rpc('pending_count')).count).toBe(1)
   await actor(other)
   expect((await rpc('pending_count')).count).toBe(0)
   await actor(u)
   expect((await rpc('decision', { link: current, id: q.id, approve: true })).estado).toBe('executado')
-  expect((await rpc('decision', { link: current, id: dup.id, approve: false })).estado).toBe('recusado')
+  expect((await rpc('decision', { link: current, id: dup.id, approve: false })).estado).toBe(
+    'possivel_duplicado',
+  )
   expect((await rpc('pending_count')).count).toBe(0)
   for (const bad of [
-    { ...g, registar_peso: 'auto' },
+    { nivel: 'assistente', registar_peso: 'auto' },
     { nivel: 'consulta', registar_peso: 'ask' },
   ]) {
     expect(() => permissions(bad)).toThrow()
@@ -339,4 +372,60 @@ it('sem piloto, a primeira ligação exige sessão e consentimento, sem convite'
   expect(links[0].grants).toEqual(request.grants)
   await actor(u)
   expect((await rpc('revoke', { link: links[0].id })).error).toBe('indisponivel')
+})
+
+it('valida as 30 permissões de escrita em ambas as camadas e mantém os recibos automáticos', async () => {
+  await actor(u)
+  const writes = Object.values(tools).filter((t) => t.write)
+  expect(writes).toHaveLength(30)
+  const g = permissions({ nivel: 'autonoma', ...Object.fromEntries(writes.map((t) => [t.name, 'auto'])) })
+  for (const t of writes) {
+    expect(visible(t, g), t.name).toBe(true)
+    const { rows } = await db.query<{ mode: string }>('select nexus_mcp.permission($1,$2,$3,true) as mode', [
+      JSON.stringify(g),
+      t.name,
+      t.area,
+    ])
+    expect(rows[0].mode, t.name).toBe('auto')
+  }
+  const current = ((await rpc('panel')).links as Args[])[0].id
+  await rpc('permissions', { link: current, grants: g })
+  for (const [op, args] of Object.entries({
+    registar_movimento: { tipo: 'entrada', valor: 14, categoria: 'Teste', data: today },
+    registar_peso: { kg: 68, data: today },
+    guardar_nota: { id: await insert('books', 'title', "'Novo'"), pagina: 1, texto: 'Leitura' },
+    criar_evento: { titulo: 'Teste', data: today, hora: '10:00', fim: '11:00' },
+  })) {
+    const payload = {
+      access: 'second',
+      grants: g,
+      op,
+      area: tools[op].area,
+      args: { ...args, pedido: 'auto-' + op },
+    }
+    const r = await rpc('prepare', payload)
+    expect(r.estado, op).toBe(op === 'criar_evento' ? 'conflito' : 'executado')
+    expect(await rpc('prepare', payload)).toEqual(r)
+  }
+  const foreign = await insert('projections', 'direction,amount,person', "'pagar',40,'B'", other)
+  await actor('')
+  const projetado = { access: 'second', grants: g, area: 'projetado' }
+  const projection = await rpc('prepare', {
+    ...projetado,
+    op: 'criar_projecao',
+    args: { pedido: 'criar-auto', direcao: 'receber', valor: 30, pessoa: 'Ana', data: today },
+  })
+  expect(projection.estado).toBe('executado')
+  const settle = (id: unknown, valor: number, pedido: string) =>
+    rpc('prepare', { ...projetado, op: 'abater_projecao', args: { id, data: today, valor, pedido } })
+  expect((await settle(foreign, 5, 'outro-titular')).error).toBe('indisponivel')
+  const first = await settle(projection.id, 20, 'primeiro')
+  expect(first.estado).toBe('executado')
+  expect(await settle(projection.id, 20, 'primeiro')).toEqual(first)
+  expect((await settle(projection.id, 20, 'ultrapassa')).error).toBe('saldo_insuficiente')
+  expect(
+    (await db.query('select id from transactions where projection_id=$1', [projection.id])).rows,
+  ).toHaveLength(1)
+  await actor(u)
+  expect((await rpc('pending_count')).count).toBe(0)
 })

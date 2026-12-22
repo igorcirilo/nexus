@@ -40,7 +40,23 @@ export const routes: Record<Area, string> = {
   notas: '/leitura',
 }
 // Lista explícita. Novas ferramentas nascem sem permissão automática.
+export const sensitive = [
+  'registar_treino',
+  'registar_peso',
+  'registar_refeicao',
+  'registar_checkin',
+  'registar_recaida',
+  'registar_movimento',
+  'corrigir_movimento',
+  'definir_orcamento',
+  'criar_despesa_fixa',
+  'criar_projecao',
+  'abater_projecao',
+  'guardar_nota',
+  'guardar_destaque',
+]
 export const automatic = [
+  ...sensitive,
   'registar_habito',
   'concluir_lembrete',
   'criar_lembrete',
@@ -121,7 +137,8 @@ const cursor = num(0, 10000)
 const pedido = {
   ...str(96),
   pattern: '^[A-Za-z0-9_.-]{8,96}$',
-  description: 'ID único por ação. Reutilize-o apenas ao repetir o mesmo pedido.',
+  description:
+    'Chave estável por operação. Em tentativas repetidas mantenha o mesmo pedido e os mesmos argumentos.',
 }
 export type Tool = {
   name: string
@@ -164,7 +181,12 @@ read(
   'Prioridades e pendências das áreas autorizadas. Data omitida significa hoje.',
   { data },
 )
-read('listar_agenda', 'agenda', 'Eventos em até 31 dias, com cursor de paginação.', { ...janela, cursor })
+read(
+  'listar_agenda',
+  'agenda',
+  'Eventos em até 31 dias. Em modo ocupação, use sync_id apenas para reconhecer o mesmo evento.',
+  { ...janela, cursor },
+)
 read('listar_habitos', 'habitos', 'Hábitos previstos, frequência e conclusão.', { data })
 read('listar_lembretes', 'lembretes', 'Avulsos pendentes e ocorrências do dia.', {
   data,
